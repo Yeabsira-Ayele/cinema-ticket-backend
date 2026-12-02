@@ -1,0 +1,484 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+// ─────────────────────────────────────────────
+// ENUMS
+// ─────────────────────────────────────────────
+
+enum AdminRole {
+  ADMIN
+  STAFF
+}
+
+enum ContentStatus {
+  DRAFT
+  PUBLISHED
+  COMING_SOON
+  ARCHIVED
+}
+
+enum ImageType {
+  POSTER
+  BANNER
+}
+
+enum ScheduleStatus {
+  ACTIVE
+  INACTIVE
+  COMPLETED
+  CANCELLED
+}
+
+enum ShowtimeBookingStatus {
+  OPEN
+  CLOSED
+  CANCELLED
+}
+
+enum SeatType {
+  STANDARD
+  VIP
+  DISABLED
+}
+
+enum ShowtimeSeatStatus {
+  AVAILABLE
+  HELD
+  BOOKED
+  DISABLED
+}
+
+enum BookingStatus {
+  PENDING_PAYMENT
+  CONFIRMED
+  EXPIRED
+  CANCELLED
+  REFUNDED
+}
+
+enum PaymentStatus {
+  PENDING
+  SUCCESS
+  FAILED
+  CANCELLED
+  REFUNDED
+}
+
+enum VerificationStatus {
+  PENDING
+  VERIFIED
+  FAILED
+  MISMATCHED
+}
+
+enum NotificationChannel {
+  EMAIL
+  SMS
+  OTHER
+}
+
+enum NotificationType {
+  BOOKING_CONFIRMATION
+  PAYMENT_CONFIRMATION
+  TICKET_DELIVERY
+  BOOKING_EXPIRY
+  OTHER
+}
+
+enum DeliveryStatus {
+  PENDING
+  SENT
+  FAILED
+}
+
+// ─────────────────────────────────────────────
+// ADMIN & STAFF
+// ─────────────────────────────────────────────
+
+model AdminUser {
+  id                  String    @id @default(uuid()) @db.Uuid
+  username            String    @unique
+  email               String    @unique
+  passwordHash        String
+  role                AdminRole @default(STAFF)
+  isActive            Boolean   @default(true)
+  failedLoginAttempts Int       @default(0)
+  lockedUntil         DateTime? @db.Timestamptz(6)
+
+  lastLoginAt DateTime? @db.Timestamptz(6)
+  createdAt   DateTime  @default(now()) @db.Timestamptz(6)
+  updatedAt   DateTime  @updatedAt @db.Timestamptz(6)
+
+  auditLogs AdminAuditLog[]
+  checkIns  CheckIn[]
+  sessions  AdminSession[]
+
+  @@index([role, isActive])
+}
+
+model AdminSession {
+  id               String    @id @default(uuid()) @db.Uuid
+  adminId          String    @db.Uuid
+  refreshTokenHash String    @unique @db.Char(64)
+  userAgent        String?
+  ipAddress        String?   @db.VarChar(45)
+  expiresAt        DateTime  @db.Timestamptz(6)
+  revokedAt        DateTime? @db.Timestamptz(6)
+  createdAt        DateTime  @default(now()) @db.Timestamptz(6)
+
+  admin AdminUser @relation(fields: [adminId], references: [id], onDelete: Cascade)
+
+  @@index([adminId, expiresAt])
+  @@index([expiresAt])
+}
+
+model AdminAuditLog {
+  id         String   @id @default(uuid()) @db.Uuid
+  adminId    String?  @db.Uuid
+  action     String
+  entityType String
+  entityId   String?
+  metadata   Json?
+  ipAddress  String?  @db.VarChar(45)
+  userAgent  String?
+  createdAt  DateTime @default(now()) @db.Timestamptz(6)
+
+  admin AdminUser? @relation(fields: [adminId], references: [id], onDelete: SetNull)
+
+  @@index([adminId, createdAt])
+  @@index([entityType, entityId])
+}
+
+// ─────────────────────────────────────────────
+// CONTENT
+// ─────────────────────────────────────────────
+
+model ContentType {
+  id          String  @id @default(cuid())
+  name        String  @unique
+  description String?
+  isActive    Boolean @default(true)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  contents Content[]
+}
+
+model Content {
+  id            String        @id @default(cuid())
+  contentTypeId String
+  title         String
+  description   String?       @db.Text
+  duration      Int?
+  genre         String?
+  rating        String?
+  trailerUrl    String?
+  status        ContentStatus @default(DRAFT)
+  isFeatured    Boolean       @default(false)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  contentType ContentType    @relation(fields: [contentTypeId], references: [id], onDelete: Restrict)
+  images      ContentImage[]
+  schedules   Schedule[]
+
+  @@index([contentTypeId])
+  @@index([status, isFeatured])
+  @@index([title])
+}
+
+model ContentImage {
+  id           String    @id @default(cuid())
+  contentId    String
+  imageUrl     String
+  imageType    ImageType
+  displayOrder Int       @default(0)
+
+  createdAt DateTime @default(now())
+
+  content Content @relation(fields: [contentId], references: [id], onDelete: Cascade)
+
+  @@index([contentId, imageType])
+}
+
+// ─────────────────────────────────────────────
+// SCHEDULE & SHOWTIMES
+// ─────────────────────────────────────────────
+
+model Schedule {
+  id        String         @id @default(cuid())
+  contentId String
+  startDate DateTime
+  endDate   DateTime
+  status    ScheduleStatus @default(ACTIVE)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  content   Content    @relation(fields: [contentId], references: [id], onDelete: Restrict)
+  showtimes Showtime[]
+
+  @@index([contentId])
+  @@index([startDate, endDate])
+  @@index([status])
+}
+
+model Showtime {
+  id            String                @id @default(cuid())
+  scheduleId    String
+  auditoriumId  String
+  startAt       DateTime
+  endAt         DateTime
+  ticketPrice   Decimal               @db.Decimal(10, 2)
+  currency      String                @default("ETB")
+  bookingStatus ShowtimeBookingStatus @default(OPEN)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  schedule      Schedule       @relation(fields: [scheduleId], references: [id], onDelete: Restrict)
+  auditorium    Auditorium     @relation(fields: [auditoriumId], references: [id], onDelete: Restrict)
+  showtimeSeats ShowtimeSeat[]
+  bookings      Booking[]
+
+  @@index([scheduleId])
+  @@index([auditoriumId, startAt, endAt])
+  @@index([startAt, bookingStatus])
+}
+
+// ─────────────────────────────────────────────
+// AUDITORIUM & PHYSICAL SEATS
+// ─────────────────────────────────────────────
+
+model Auditorium {
+  id           String  @id @default(cuid())
+  name         String  @unique
+  screenWidth  Float?
+  screenHeight Float?
+  layoutConfig Json?
+  isActive     Boolean @default(true)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  seats     Seat[]
+  showtimes Showtime[]
+}
+
+model Seat {
+  id           String   @id @default(cuid())
+  auditoriumId String
+  rowLabel     String
+  seatNumber   Int
+  positionX    Float
+  positionY    Float
+  positionZ    Float
+  rotation     Float    @default(0)
+  seatType     SeatType @default(STANDARD)
+  isActive     Boolean  @default(true)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  auditorium    Auditorium     @relation(fields: [auditoriumId], references: [id], onDelete: Restrict)
+  showtimeSeats ShowtimeSeat[]
+
+  // A physical seat number must be unique inside an auditorium.
+  @@unique([auditoriumId, rowLabel, seatNumber])
+  @@index([auditoriumId])
+}
+
+// ─────────────────────────────────────────────
+// PER-SHOWTIME SEAT STATE
+// ─────────────────────────────────────────────
+
+model ShowtimeSeat {
+  id            String             @id @default(cuid())
+  showtimeId    String
+  seatId        String
+  status        ShowtimeSeatStatus @default(AVAILABLE)
+  holdExpiresAt DateTime?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  showtime     Showtime      @relation(fields: [showtimeId], references: [id], onDelete: Restrict)
+  seat         Seat          @relation(fields: [seatId], references: [id], onDelete: Restrict)
+  bookingSeats BookingSeat[]
+
+  // Each physical seat appears only once per showtime.
+  @@unique([showtimeId, seatId])
+  @@index([showtimeId, status])
+  @@index([holdExpiresAt])
+}
+
+// ─────────────────────────────────────────────
+// BOOKINGS
+// ─────────────────────────────────────────────
+
+model Booking {
+  id               String @id @default(cuid())
+  bookingReference String @unique
+  showtimeId       String
+
+  customerName  String
+  customerEmail String?
+  customerPhone String?
+
+  totalAmount Decimal       @db.Decimal(10, 2)
+  currency    String        @default("ETB")
+  status      BookingStatus @default(PENDING_PAYMENT)
+
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  expiresAt DateTime?
+
+  showtime      Showtime       @relation(fields: [showtimeId], references: [id], onDelete: Restrict)
+  bookingSeats  BookingSeat[]
+  payments      Payment[]
+  bookingQR     BookingQR?
+  checkIns      CheckIn[]
+  notifications Notification[]
+
+  @@index([showtimeId, status])
+  @@index([customerEmail])
+  @@index([customerPhone])
+  @@index([createdAt])
+  @@index([expiresAt])
+}
+
+// ─────────────────────────────────────────────
+// BOOKED SEATS
+// ─────────────────────────────────────────────
+
+model BookingSeat {
+  id             String  @id @default(cuid())
+  bookingId      String
+  showtimeSeatId String
+  seatPrice      Decimal @db.Decimal(10, 2)
+
+  createdAt DateTime @default(now())
+
+  booking      Booking       @relation(fields: [bookingId], references: [id], onDelete: Restrict)
+  showtimeSeat ShowtimeSeat  @relation(fields: [showtimeSeatId], references: [id], onDelete: Restrict)
+  checkInSeats CheckInSeat[]
+
+  @@unique([bookingId, showtimeSeatId])
+  @@index([showtimeSeatId])
+  @@index([bookingId])
+}
+
+// ─────────────────────────────────────────────
+// PAYMENTS
+// ─────────────────────────────────────────────
+
+model Payment {
+  id                   String        @id @default(cuid())
+  bookingId            String
+  provider             String
+  transactionReference String?       @unique
+  amount               Decimal       @db.Decimal(10, 2)
+  currency             String        @default("ETB")
+  status               PaymentStatus @default(PENDING)
+  paymentUrl           String?
+  paidAt               DateTime?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  booking       Booking               @relation(fields: [bookingId], references: [id], onDelete: Restrict)
+  verifications PaymentVerification[]
+
+  @@index([bookingId])
+  @@index([status])
+}
+
+model PaymentVerification {
+  id                String             @id @default(cuid())
+  paymentId         String
+  status            VerificationStatus @default(PENDING)
+  verifiedAt        DateTime?
+  responseReference String?
+  responseData      Json?
+
+  createdAt DateTime @default(now())
+
+  payment Payment @relation(fields: [paymentId], references: [id], onDelete: Restrict)
+
+  @@index([paymentId])
+  @@index([status])
+}
+
+// ─────────────────────────────────────────────
+// BOOKING QR
+// ─────────────────────────────────────────────
+
+model BookingQR {
+  id        String   @id @default(cuid())
+  bookingId String   @unique
+  tokenHash String   @unique
+  issuedAt  DateTime @default(now())
+  isActive  Boolean  @default(true)
+
+  booking Booking @relation(fields: [bookingId], references: [id], onDelete: Restrict)
+}
+
+// ─────────────────────────────────────────────
+// CHECK-IN
+// ─────────────────────────────────────────────
+
+model CheckIn {
+  id          String   @id @default(cuid())
+  bookingId   String
+  adminId     String?  @db.Uuid
+  checkedInAt DateTime @default(now())
+
+  booking Booking       @relation(fields: [bookingId], references: [id], onDelete: Restrict)
+  admin   AdminUser?    @relation(fields: [adminId], references: [id], onDelete: SetNull)
+  seats   CheckInSeat[]
+
+  @@index([bookingId])
+  @@index([adminId])
+  @@index([checkedInAt])
+}
+
+model CheckInSeat {
+  id            String   @id @default(cuid())
+  checkInId     String
+  bookingSeatId String
+  checkedInAt   DateTime @default(now())
+
+  checkIn     CheckIn     @relation(fields: [checkInId], references: [id], onDelete: Restrict)
+  bookingSeat BookingSeat @relation(fields: [bookingSeatId], references: [id], onDelete: Restrict)
+
+  // A booking seat cannot be checked in twice.
+  @@unique([bookingSeatId])
+  @@index([checkInId])
+}
+
+// ─────────────────────────────────────────────
+// NOTIFICATIONS
+// ─────────────────────────────────────────────
+
+model Notification {
+  id             String              @id @default(cuid())
+  bookingId      String
+  channel        NotificationChannel
+  type           NotificationType
+  deliveryStatus DeliveryStatus      @default(PENDING)
+  sentAt         DateTime?
+
+  createdAt DateTime @default(now())
+
+  booking Booking @relation(fields: [bookingId], references: [id], onDelete: Restrict)
+
+  @@index([bookingId])
+  @@index([deliveryStatus])
+}

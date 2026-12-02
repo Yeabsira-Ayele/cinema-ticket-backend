@@ -1,0 +1,79 @@
+import { Injectable, UnauthorizedException } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import { AdminRole } from '@prisma/client';
+import { PassportStrategy } from '@nestjs/passport';
+import { ExtractJwt, Strategy } from 'passport-jwt';
+import type { Request } from 'express';
+import { PrismaService } from '../../prisma/prisma.service.js';
+import type { AuthenticatedAdmin } from '../../common/decorators/current-admin.decorator.js';
+
+interface AccessTokenPayload {
+  sub: string;
+  role: AdminRole;
+  sid: string;
+}
+
+@Injectable()
+export class JwtStrategy extends PassportStrategy(Strategy) {
+  constructor(
+    config: ConfigService,
+    private readonly prisma: PrismaService,
+  ) {
+    super({
+      jwtFromRequest: ExtractJwt.fromExtractors([
+        ExtractJwt.fromAuthHeaderAsBearerToken(),
+        (request: Request): string | null =>
+          request.cookies?.accessToken ?? null,
+      ]),
+      secretOrKey: config.getOrThrow<string>('JWT_ACCESS_SECRET'),
+      ignoreExpiration: false,
+    });
+  }
+
+  async validate(payload: AccessTokenPayload): Promise<AuthenticatedAdmin> {
+    if (
+      !payload.sub ||
+      !payload.sid ||
+      !Object.values(AdminRole).includes(payload.role)
+    ) {
+      throw new UnauthorizedException();
+    }
+
+    const admin = await this.prisma.adminUser.findUnique({
+      where: { id: payload.sub },
+      select: {
+        id: true,
+        username: true,
+        email: true,
+        role: true,
+        isActive: true,
+      },
+    });
+
+    if (!admin?.isActive) {
+      throw new UnauthorizedException();
+    }
+
+    const session = await this.prisma.adminSession.findFirst({
+      where: {
+        id: payload.sid,
+        adminId: admin.id,
+        revokedAt: null,
+        expiresAt: { gt: new Date() },
+      },
+      select: { id: true },
+    });
+
+    if (!session) {
+      throw new UnauthorizedException();
+    }
+
+    return {
+      id: admin.id,
+      username: admin.username,
+      email: admin.email,
+      role: admin.role,
+      sessionId: session.id,
+    };
+  }
+}
