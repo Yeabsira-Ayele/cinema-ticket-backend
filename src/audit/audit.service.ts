@@ -15,6 +15,7 @@ const SAFE_METADATA_KEYS = new Set([
 
 export interface AuditLogInput {
   adminId?: string | null;
+  cinemaId?: string;
   action: string;
   entityType: string;
   entityId?: string | null;
@@ -59,6 +60,7 @@ export class AuditService {
       await this.prisma.adminAuditLog.create({
         data: {
           adminId: input.adminId ?? null,
+          ...(input.cinemaId ? { cinemaId: input.cinemaId } : {}),
           action: input.action,
           entityType: input.entityType,
           entityId: input.entityId ?? null,

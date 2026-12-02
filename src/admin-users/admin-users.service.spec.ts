@@ -12,6 +12,7 @@ describe('AdminUsersService', () => {
   const request = {} as Request;
   const currentAdmin: AuthenticatedAdmin = {
     id: adminId,
+    cinemaId: '00000000-0000-4000-8000-000000000001',
     username: 'admin',
     email: 'admin@example.com',
     role: AdminRole.ADMIN,

@@ -45,11 +45,20 @@ export class AuditInterceptor implements NestInterceptor {
           'id' in response &&
           typeof response.id === 'string'
             ? response.id
+            : response &&
+                typeof response === 'object' &&
+                'data' in response &&
+                response.data &&
+                typeof response.data === 'object' &&
+                'id' in response.data &&
+                typeof response.data.id === 'string'
+              ? response.data.id
             : undefined;
-        const routeId = request.params.id;
+        const routeId = request.params.id ?? request.params.auditoriumId;
 
         void this.auditService.log({
           adminId: request.user?.id,
+          cinemaId: request.user?.cinemaId,
           action: audit.action,
           entityType: audit.entityType,
           entityId:

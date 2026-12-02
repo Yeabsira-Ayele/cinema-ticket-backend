@@ -4,6 +4,7 @@ import type { Role } from '../constants/role.enum.js';
 
 export interface AuthenticatedAdmin {
   id: string;
+  cinemaId: string;
   username: string;
   email: string;
   role: Role;

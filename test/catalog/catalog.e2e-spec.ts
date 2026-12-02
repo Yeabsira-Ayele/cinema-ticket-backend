@@ -1,0 +1,473 @@
+import { INestApplication, ValidationPipe } from '@nestjs/common';
+import { Test, TestingModule } from '@nestjs/testing';
+import { JwtService } from '@nestjs/jwt';
+import { AdminRole } from '@prisma/client';
+import cookieParser from 'cookie-parser';
+import request from 'supertest';
+import { randomBytes, randomUUID } from 'node:crypto';
+import { AppModule } from '../../src/app.module.js';
+import { PrismaService as AppPrismaService } from '../../src/prisma/prisma.service.js';
+
+describe('Back-office catalog (e2e)', () => {
+  let app: INestApplication;
+  let prisma: AppPrismaService;
+  let cinemaId: string;
+  let foreignCinemaId: string;
+  let adminId: string;
+  let staffId: string;
+  let foreignAdminId: string;
+  let adminToken: string;
+  let staffToken: string;
+  let foreignToken: string;
+  let eventTypeId: string;
+  let standardCategoryId: string;
+  let vipCategoryId: string;
+  let fixtureEventId: string;
+
+  const suffix = randomUUID();
+
+  async function createUser(
+    targetCinemaId: string,
+    role: AdminRole,
+    username: string,
+  ) {
+    const user = await prisma.adminUser.create({
+      data: {
+        cinemaId: targetCinemaId,
+        username: `${username}-${suffix}`,
+        email: `${username}-${suffix}@example.test`,
+        passwordHash: 'not-used-by-token-test',
+        role,
+      },
+    });
+    const session = await prisma.adminSession.create({
+      data: {
+        adminId: user.id,
+        refreshTokenHash: randomBytes(32).toString('hex'),
+        expiresAt: new Date(Date.now() + 60 * 60 * 1000),
+      },
+    });
+    const token = await app.get(JwtService).signAsync({
+      sub: user.id,
+      role,
+      sid: session.id,
+    });
+    return { user, token };
+  }
+
+  async function createAuditorium(name: string, capacity = 2) {
+    const response = await request(app.getHttpServer())
+      .post('/admin/auditoriums')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        name: `${name}-${suffix}`,
+        capacity,
+        layout: { rows: 1 },
+        defaultSetupMinutes: 0,
+        defaultCleanupMinutes: 0,
+      })
+      .expect(201);
+    const auditorium = response.body.data as { id: string };
+    const seats = Array.from({ length: capacity }, (_, index) => ({
+      rowLabel: 'A',
+      seatNumber: index + 1,
+      seatCategoryId: standardCategoryId,
+      layoutX: index * 10,
+      layoutY: 0,
+    }));
+    await request(app.getHttpServer())
+      .put(`/admin/auditoriums/${auditorium.id}/seats`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ seats })
+      .expect(200);
+    return auditorium;
+  }
+
+  async function createEvent(title: string, prices = true) {
+    const response = await request(app.getHttpServer())
+      .post('/admin/events')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        eventTypeId,
+        title: `${title}-${suffix}`,
+        durationMinutes: 90,
+        ...(prices
+          ? {
+              prices: [
+                { seatCategoryId: standardCategoryId, price: '350.00' },
+              ],
+            }
+          : { prices: [] }),
+      })
+      .expect(201);
+    return response.body.data as { id: string };
+  }
+
+  async function createShow(
+    eventId: string,
+    auditoriumId: string,
+    startsAt: Date,
+    endsAt: Date,
+    buffers: { setupMinutes?: number; cleanupMinutes?: number } = {},
+  ) {
+    const response = await request(app.getHttpServer())
+      .post('/admin/shows')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        eventId,
+        auditoriumId,
+        startsAt: startsAt.toISOString(),
+        endsAt: endsAt.toISOString(),
+        prices: null,
+        ...buffers,
+      });
+    return response;
+  }
+
+  beforeAll(async () => {
+    const moduleFixture: TestingModule = await Test.createTestingModule({
+      imports: [AppModule],
+    }).compile();
+    app = moduleFixture.createNestApplication();
+    app.use(cookieParser());
+    app.useGlobalPipes(
+      new ValidationPipe({
+        whitelist: true,
+        forbidNonWhitelisted: true,
+        transform: true,
+      }),
+    );
+    await app.init();
+    prisma = app.get(AppPrismaService);
+
+    const cinema = await prisma.cinema.create({
+      data: { name: `Catalog test ${suffix}`, timezone: 'Africa/Addis_Ababa' },
+    });
+    cinemaId = cinema.id;
+    const foreignCinema = await prisma.cinema.create({
+      data: { name: `Foreign test ${suffix}`, timezone: 'Africa/Addis_Ababa' },
+    });
+    foreignCinemaId = foreignCinema.id;
+
+    const admin = await createUser(cinemaId, AdminRole.ADMIN, 'catalog-admin');
+    adminId = admin.user.id;
+    adminToken = admin.token;
+    const staff = await createUser(cinemaId, AdminRole.STAFF, 'catalog-staff');
+    staffId = staff.user.id;
+    staffToken = staff.token;
+    const foreignAdmin = await createUser(
+      foreignCinemaId,
+      AdminRole.ADMIN,
+      'foreign-admin',
+    );
+    foreignAdminId = foreignAdmin.user.id;
+    foreignToken = foreignAdmin.token;
+
+    const eventType = await prisma.eventType.create({
+      data: { cinemaId, name: 'Movies' },
+    });
+    eventTypeId = eventType.id;
+    const standard = await prisma.seatCategory.create({
+      data: { cinemaId, code: 'standard', name: 'Standard' },
+    });
+    standardCategoryId = standard.id;
+    const vip = await prisma.seatCategory.create({
+      data: { cinemaId, code: 'vip', name: 'VIP' },
+    });
+    vipCategoryId = vip.id;
+
+    const fixtureEvent = await createEvent('fixture');
+    fixtureEventId = fixtureEvent.id;
+  });
+
+  afterAll(async () => {
+    if (prisma && cinemaId) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      await prisma.$transaction(async (tx) => {
+        const showIds = (
+          await tx.show.findMany({
+            where: { cinemaId },
+            select: { id: true },
+          })
+        ).map(({ id }) => id);
+        await tx.showSeat.deleteMany({ where: { showId: { in: showIds } } });
+        await tx.showPrice.deleteMany({ where: { showId: { in: showIds } } });
+        await tx.show.deleteMany({ where: { cinemaId } });
+        const eventIds = (
+          await tx.event.findMany({
+            where: { cinemaId },
+            select: { id: true },
+          })
+        ).map(({ id }) => id);
+        await tx.eventPrice.deleteMany({ where: { eventId: { in: eventIds } } });
+        await tx.event.deleteMany({ where: { cinemaId } });
+        await tx.seat.deleteMany({
+          where: { auditorium: { cinemaId } },
+        });
+        await tx.auditorium.deleteMany({ where: { cinemaId } });
+        await tx.eventType.deleteMany({ where: { cinemaId } });
+        await tx.seatCategory.deleteMany({ where: { cinemaId } });
+        await tx.adminAuditLog.deleteMany({
+          where: { cinemaId: { in: [cinemaId, foreignCinemaId] } },
+        });
+        await tx.adminSession.deleteMany({
+          where: { adminId: { in: [adminId, staffId, foreignAdminId] } },
+        });
+        await tx.adminUser.deleteMany({
+          where: { id: { in: [adminId, staffId, foreignAdminId] } },
+        });
+        await tx.cinema.deleteMany({
+          where: { id: { in: [cinemaId, foreignCinemaId] } },
+        });
+      });
+    }
+    await app?.close();
+  });
+
+  it('creates an auditorium, seats, event and show with matching inventory', async () => {
+    const auditorium = await createAuditorium('demo-auditorium');
+    const eventResponse = await request(app.getHttpServer())
+      .post('/admin/events')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        eventTypeId,
+        title: `Demo ${suffix}`,
+        durationMinutes: 100,
+      })
+      .expect(201);
+    const eventId = eventResponse.body.data.id as string;
+    await request(app.getHttpServer())
+      .put(`/admin/events/${eventId}/prices`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        prices: [
+          { seatCategoryId: standardCategoryId, price: '350.00' },
+          { seatCategoryId: vipCategoryId, price: '600.00' },
+        ],
+      })
+      .expect(200);
+    await request(app.getHttpServer())
+      .post(`/admin/events/${eventId}/publish`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({})
+      .expect(200);
+
+    const startsAt = new Date(Date.now() + 2 * 24 * 60 * 60 * 1000);
+    const endsAt = new Date(startsAt.getTime() + 90 * 60 * 1000);
+    const showResponse = await createShow(
+      eventId,
+      auditorium.id,
+      startsAt,
+      endsAt,
+    );
+    expect(showResponse.status).toBe(201);
+    expect(showResponse.body.data.prices).toHaveLength(2);
+    expect(showResponse.body.data.prices[0].price).toMatch(/^\d+\.\d{2}$/);
+    const showId = showResponse.body.data.id as string;
+    await expect(
+      prisma.showSeat.count({ where: { showId } }),
+    ).resolves.toBe(2);
+  });
+
+  it('rejects overlapping shows, including cleanup-buffer-only overlap', async () => {
+    const auditorium = await createAuditorium('overlap-auditorium');
+    const event = await createEvent('overlap-event');
+    const startsAt = new Date(Date.now() + 5 * 24 * 60 * 60 * 1000);
+    const endsAt = new Date(startsAt.getTime() + 60 * 60 * 1000);
+    const first = await createShow(event.id, auditorium.id, startsAt, endsAt, {
+      cleanupMinutes: 30,
+    });
+    expect(first.status).toBe(201);
+    const firstId = first.body.data.id as string;
+
+    const sameTime = await createShow(
+      event.id,
+      auditorium.id,
+      startsAt,
+      endsAt,
+    );
+    expect(sameTime.status).toBe(409);
+    expect(sameTime.body.error.code).toBe('SHOW_OVERLAP');
+    expect(sameTime.body.error.details).toContainEqual({ showId: firstId });
+
+    const cleanupOnly = await createShow(
+      event.id,
+      auditorium.id,
+      endsAt,
+      new Date(endsAt.getTime() + 60 * 60 * 1000),
+    );
+    expect(cleanupOnly.status).toBe(409);
+    expect(cleanupOnly.body.error.code).toBe('SHOW_OVERLAP');
+
+    await expect(
+      prisma.show.create({
+        data: {
+          cinemaId,
+          eventId: event.id,
+          auditoriumId: auditorium.id,
+          startsAt,
+          endsAt,
+          setupMinutes: 0,
+          cleanupMinutes: 0,
+          occupiedFrom: startsAt,
+          occupiedTo: endsAt,
+          createdBy: adminId,
+        },
+      }),
+    ).rejects.toThrow();
+  });
+
+  it('allows simultaneous shows in separate auditoriums and enforces unique show seats', async () => {
+    const event = await createEvent('parallel-event');
+    const auditoriumOne = await createAuditorium('parallel-one');
+    const auditoriumTwo = await createAuditorium('parallel-two');
+    const startsAt = new Date(Date.now() + 8 * 24 * 60 * 60 * 1000);
+    const endsAt = new Date(startsAt.getTime() + 60 * 60 * 1000);
+    const first = await createShow(
+      event.id,
+      auditoriumOne.id,
+      startsAt,
+      endsAt,
+    ).then((response) => response.expect(201));
+    const second = await createShow(
+      event.id,
+      auditoriumTwo.id,
+      startsAt,
+      endsAt,
+    ).then((response) => response.expect(201));
+
+    const firstShowId = first.body.data.id as string;
+    const firstSeatId = (
+      await prisma.showSeat.findFirstOrThrow({
+        where: { showId: firstShowId },
+        select: { seatId: true },
+      })
+    ).seatId;
+    await expect(
+      prisma.showSeat.create({
+        data: { showId: firstShowId, seatId: firstSeatId },
+      }),
+    ).rejects.toThrow();
+    expect(second.body.data.id).not.toBe(firstShowId);
+  });
+
+  it('returns 422 when an event without a price is published', async () => {
+    const event = await createEvent('without-price', false);
+    const response = await request(app.getHttpServer())
+      .post(`/admin/events/${event.id}/publish`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({})
+      .expect(422);
+    expect(response.body.error.code).toBe('BUSINESS_RULE_VIOLATION');
+  });
+
+  it('rejects show patches containing time or auditorium changes', async () => {
+    const auditorium = await createAuditorium('immutable-show');
+    const event = await createEvent('immutable-event');
+    const startsAt = new Date(Date.now() + 10 * 24 * 60 * 60 * 1000);
+    const endsAt = new Date(startsAt.getTime() + 60 * 60 * 1000);
+    const show = await createShow(
+      event.id,
+      auditorium.id,
+      startsAt,
+      endsAt,
+    ).then((response) => response.expect(201));
+    await request(app.getHttpServer())
+      .patch(`/admin/shows/${show.body.data.id}`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        startsAt: new Date(startsAt.getTime() + 60_000).toISOString(),
+        auditoriumId: randomUUID(),
+      })
+      .expect(400);
+  });
+
+  it('rejects shows in an inactive auditorium', async () => {
+    const auditorium = await createAuditorium('inactive-auditorium');
+    await request(app.getHttpServer())
+      .patch(`/admin/auditoriums/${auditorium.id}`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ isActive: false })
+      .expect(200);
+    const event = await createEvent('inactive-auditorium-event');
+    const startsAt = new Date(Date.now() + 12 * 24 * 60 * 60 * 1000);
+    const response = await createShow(
+      event.id,
+      auditorium.id,
+      startsAt,
+      new Date(startsAt.getTime() + 60 * 60 * 1000),
+    );
+    expect(response.status).toBe(422);
+  });
+
+  it('rejects case-insensitive duplicate event type names', async () => {
+    const response = await request(app.getHttpServer())
+      .post('/admin/event-types')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ name: 'mOVIES' })
+      .expect(409);
+    expect(response.body.error.code).toBe('CONFLICT');
+  });
+
+  it('rejects sort fields outside each endpoint allow-list', async () => {
+    const response = await request(app.getHttpServer())
+      .get('/admin/shows?sort=eventId:asc')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(400);
+    expect(response.body.error.code).toBe('VALIDATION_ERROR');
+  });
+
+  it('hides another cinema catalog and prevents changes by its users', async () => {
+    await request(app.getHttpServer())
+      .get(`/admin/events/${fixtureEventId}`)
+      .set('Authorization', `Bearer ${foreignToken}`)
+      .expect(404);
+    await request(app.getHttpServer())
+      .patch(`/admin/events/${fixtureEventId}`)
+      .set('Authorization', `Bearer ${foreignToken}`)
+      .send({ title: 'stolen update' })
+      .expect(404);
+  });
+
+  it('returns 403 to STAFF for every catalog route', async () => {
+    const id = '00000000-0000-4000-8000-000000000001';
+    const routes: Array<{ method: 'get' | 'post' | 'patch' | 'put'; path: string }> = [
+      { method: 'get', path: '/admin/event-types' },
+      { method: 'post', path: '/admin/event-types' },
+      { method: 'patch', path: `/admin/event-types/${id}` },
+      { method: 'get', path: '/admin/seat-categories' },
+      { method: 'post', path: '/admin/seat-categories' },
+      { method: 'patch', path: `/admin/seat-categories/${id}` },
+      { method: 'get', path: '/admin/auditoriums' },
+      { method: 'post', path: '/admin/auditoriums' },
+      { method: 'get', path: `/admin/auditoriums/${id}` },
+      { method: 'patch', path: `/admin/auditoriums/${id}` },
+      { method: 'get', path: `/admin/auditoriums/${id}/seats` },
+      { method: 'put', path: `/admin/auditoriums/${id}/seats` },
+      { method: 'get', path: '/admin/events' },
+      { method: 'post', path: '/admin/events' },
+      { method: 'get', path: `/admin/events/${id}` },
+      { method: 'patch', path: `/admin/events/${id}` },
+      { method: 'put', path: `/admin/events/${id}/prices` },
+      { method: 'post', path: `/admin/events/${id}/publish` },
+      { method: 'post', path: `/admin/events/${id}/unpublish` },
+      { method: 'get', path: '/admin/shows' },
+      { method: 'post', path: '/admin/shows' },
+      { method: 'get', path: `/admin/shows/${id}` },
+      { method: 'patch', path: `/admin/shows/${id}` },
+      { method: 'put', path: `/admin/shows/${id}/prices` },
+    ];
+
+    for (const route of routes) {
+      const call = request(app.getHttpServer())[route.method](route.path).set(
+        'Authorization',
+        `Bearer ${staffToken}`,
+      );
+      if (route.method === 'post' || route.method === 'patch' || route.method === 'put') {
+        await call.send({}).expect(403);
+      } else {
+        await call.expect(403);
+      }
+    }
+  });
+});

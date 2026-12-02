@@ -43,6 +43,7 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
       where: { id: payload.sub },
       select: {
         id: true,
+        cinemaId: true,
         username: true,
         email: true,
         role: true,
@@ -70,6 +71,7 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
 
     return {
       id: admin.id,
+      cinemaId: admin.cinemaId,
       username: admin.username,
       email: admin.email,
       role: admin.role,
