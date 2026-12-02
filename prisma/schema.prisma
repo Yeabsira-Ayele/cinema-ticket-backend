@@ -106,6 +106,7 @@ model AdminUser {
   email               String    @unique
   passwordHash        String
   role                AdminRole @default(STAFF)
+  cinemaId            String    @default(dbgenerated("'00000000-0000-4000-8000-000000000001'::uuid")) @map("cinema_id") @db.Uuid
   isActive            Boolean   @default(true)
   failedLoginAttempts Int       @default(0)
   lockedUntil         DateTime? @db.Timestamptz(6)
@@ -114,11 +115,15 @@ model AdminUser {
   createdAt   DateTime  @default(now()) @db.Timestamptz(6)
   updatedAt   DateTime  @updatedAt @db.Timestamptz(6)
 
-  auditLogs AdminAuditLog[]
-  checkIns  CheckIn[]
-  sessions  AdminSession[]
+  auditLogs     AdminAuditLog[]
+  checkIns      CheckIn[]
+  sessions      AdminSession[]
+  cinema        Cinema          @relation(fields: [cinemaId], references: [id], onDelete: Restrict)
+  createdEvents Event[]
+  createdShows  Show[]
 
   @@index([role, isActive])
+  @@map("staff_users")
 }
 
 model AdminSession {
@@ -140,6 +145,7 @@ model AdminSession {
 model AdminAuditLog {
   id         String   @id @default(uuid()) @db.Uuid
   adminId    String?  @db.Uuid
+  cinemaId   String   @default(dbgenerated("'00000000-0000-4000-8000-000000000001'::uuid")) @map("cinema_id") @db.Uuid
   action     String
   entityType String
   entityId   String?
@@ -148,7 +154,8 @@ model AdminAuditLog {
   userAgent  String?
   createdAt  DateTime @default(now()) @db.Timestamptz(6)
 
-  admin AdminUser? @relation(fields: [adminId], references: [id], onDelete: SetNull)
+  admin  AdminUser? @relation(fields: [adminId], references: [id], onDelete: SetNull)
+  cinema Cinema     @relation(fields: [cinemaId], references: [id], onDelete: Restrict)
 
   @@index([adminId, createdAt])
   @@index([entityType, entityId])
@@ -243,9 +250,9 @@ model Showtime {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  schedule      Schedule       @relation(fields: [scheduleId], references: [id], onDelete: Restrict)
-  auditorium    Auditorium     @relation(fields: [auditoriumId], references: [id], onDelete: Restrict)
-  showtimeSeats ShowtimeSeat[]
+  schedule      Schedule             @relation(fields: [scheduleId], references: [id], onDelete: Restrict)
+  auditorium    LegacyAuditorium     @relation(fields: [auditoriumId], references: [id], onDelete: Restrict)
+  showtimeSeats LegacyShowtimeSeat[]
   bookings      Booking[]
 
   @@index([scheduleId])
@@ -257,7 +264,7 @@ model Showtime {
 // AUDITORIUM & PHYSICAL SEATS
 // ─────────────────────────────────────────────
 
-model Auditorium {
+model LegacyAuditorium {
   id           String  @id @default(cuid())
   name         String  @unique
   screenWidth  Float?
@@ -268,11 +275,13 @@ model Auditorium {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  seats     Seat[]
+  seats     LegacySeat[]
   showtimes Showtime[]
+
+  @@map("Auditorium")
 }
 
-model Seat {
+model LegacySeat {
   id           String   @id @default(cuid())
   auditoriumId String
   rowLabel     String
@@ -287,19 +296,20 @@ model Seat {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  auditorium    Auditorium     @relation(fields: [auditoriumId], references: [id], onDelete: Restrict)
-  showtimeSeats ShowtimeSeat[]
+  auditorium    LegacyAuditorium     @relation(fields: [auditoriumId], references: [id], onDelete: Restrict)
+  showtimeSeats LegacyShowtimeSeat[]
 
   // A physical seat number must be unique inside an auditorium.
   @@unique([auditoriumId, rowLabel, seatNumber])
   @@index([auditoriumId])
+  @@map("Seat")
 }
 
 // ─────────────────────────────────────────────
 // PER-SHOWTIME SEAT STATE
 // ─────────────────────────────────────────────
 
-model ShowtimeSeat {
+model LegacyShowtimeSeat {
   id            String             @id @default(cuid())
   showtimeId    String
   seatId        String
@@ -310,13 +320,14 @@ model ShowtimeSeat {
   updatedAt DateTime @updatedAt
 
   showtime     Showtime      @relation(fields: [showtimeId], references: [id], onDelete: Restrict)
-  seat         Seat          @relation(fields: [seatId], references: [id], onDelete: Restrict)
+  seat         LegacySeat    @relation(fields: [seatId], references: [id], onDelete: Restrict)
   bookingSeats BookingSeat[]
 
   // Each physical seat appears only once per showtime.
   @@unique([showtimeId, seatId])
   @@index([showtimeId, status])
   @@index([holdExpiresAt])
+  @@map("ShowtimeSeat")
 }
 
 // ─────────────────────────────────────────────
@@ -366,8 +377,8 @@ model BookingSeat {
 
   createdAt DateTime @default(now())
 
-  booking      Booking       @relation(fields: [bookingId], references: [id], onDelete: Restrict)
-  showtimeSeat ShowtimeSeat  @relation(fields: [showtimeSeatId], references: [id], onDelete: Restrict)
+  booking      Booking            @relation(fields: [bookingId], references: [id], onDelete: Restrict)
+  showtimeSeat LegacyShowtimeSeat @relation(fields: [showtimeSeatId], references: [id], onDelete: Restrict)
   checkInSeats CheckInSeat[]
 
   @@unique([bookingId, showtimeSeatId])
@@ -481,4 +492,264 @@ model Notification {
 
   @@index([bookingId])
   @@index([deliveryStatus])
+}
+
+enum EventVisibility {
+  public
+  invitation_only
+
+  @@map("event_visibility")
+}
+
+enum EventStatus {
+  draft
+  published
+  unpublished
+  cancelled
+
+  @@map("event_status")
+}
+
+enum FinancialModel {
+  standard
+  venue_rental
+  revenue_sharing
+
+  @@map("financial_model")
+}
+
+enum ShowStatus {
+  scheduled
+  cancelled
+  completed
+
+  @@map("show_status")
+}
+
+enum SeatState {
+  available
+  held
+  booked
+
+  @@map("seat_state")
+}
+
+model Cinema {
+  id        String   @id @default(uuid()) @db.Uuid
+  name      String
+  address   String?
+  phone     String?
+  email     String?
+  timezone  String   @default("Africa/Addis_Ababa")
+  isActive  Boolean  @default(true) @map("is_active")
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  adminUsers     AdminUser[]
+  auditLogs      AdminAuditLog[]
+  appSettings    AppSetting[]
+  eventTypes     EventType[]
+  seatCategories SeatCategory[]
+  events         Event[]
+  auditoriums    Auditorium[]
+  shows          Show[]
+
+  @@map("cinemas")
+}
+
+model AppSetting {
+  id        String   @id @default(uuid()) @db.Uuid
+  cinemaId  String   @map("cinema_id") @db.Uuid
+  key       String
+  value     Json
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  cinema Cinema @relation(fields: [cinemaId], references: [id], onDelete: Restrict)
+
+  @@unique([cinemaId, key])
+  @@map("app_settings")
+}
+
+model EventType {
+  id        String   @id @default(uuid()) @db.Uuid
+  cinemaId  String   @map("cinema_id") @db.Uuid
+  name      String
+  isActive  Boolean  @default(true) @map("is_active")
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  cinema Cinema  @relation(fields: [cinemaId], references: [id], onDelete: Restrict)
+  events Event[]
+
+  @@map("event_types")
+}
+
+model SeatCategory {
+  id        String   @id @default(uuid()) @db.Uuid
+  cinemaId  String   @map("cinema_id") @db.Uuid
+  code      String
+  name      String
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  cinema      Cinema       @relation(fields: [cinemaId], references: [id], onDelete: Restrict)
+  seats       Seat[]
+  eventPrices EventPrice[]
+  showPrices  ShowPrice[]
+
+  @@map("seat_categories")
+}
+
+model Event {
+  id                   String          @id @default(uuid()) @db.Uuid
+  cinemaId             String          @map("cinema_id") @db.Uuid
+  eventTypeId          String          @map("event_type_id") @db.Uuid
+  title                String
+  description          String?         @db.Text
+  durationMinutes      Int?            @map("duration_minutes")
+  runsFrom             DateTime?       @map("runs_from") @db.Date
+  runsTo               DateTime?       @map("runs_to") @db.Date
+  visibility           EventVisibility @default(public)
+  status               EventStatus     @default(draft)
+  financialModel       FinancialModel  @default(standard) @map("financial_model")
+  defaultAuditoriumId  String?         @map("default_auditorium_id") @db.Uuid
+  setupBufferMinutes   Int?            @map("setup_buffer_minutes")
+  cleanupBufferMinutes Int?            @map("cleanup_buffer_minutes")
+  createdBy            String          @map("created_by") @db.Uuid
+  createdAt            DateTime        @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt            DateTime        @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  cinema            Cinema       @relation(fields: [cinemaId], references: [id], onDelete: Restrict)
+  eventType         EventType    @relation(fields: [eventTypeId], references: [id], onDelete: Restrict)
+  defaultAuditorium Auditorium?  @relation("EventDefaultAuditorium", fields: [defaultAuditoriumId], references: [id], onDelete: Restrict)
+  creator           AdminUser    @relation(fields: [createdBy], references: [id], onDelete: Restrict)
+  prices            EventPrice[]
+  shows             Show[]
+
+  @@index([cinemaId, status])
+  @@index([cinemaId, createdAt])
+  @@map("events")
+}
+
+model EventPrice {
+  id             String   @id @default(uuid()) @db.Uuid
+  eventId        String   @map("event_id") @db.Uuid
+  seatCategoryId String   @map("seat_category_id") @db.Uuid
+  price          Decimal  @db.Decimal(12, 2)
+  currency       String   @default("ETB") @db.Char(3)
+  isActive       Boolean  @default(true) @map("is_active")
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt      DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  event        Event        @relation(fields: [eventId], references: [id], onDelete: Restrict)
+  seatCategory SeatCategory @relation(fields: [seatCategoryId], references: [id], onDelete: Restrict)
+
+  @@unique([eventId, seatCategoryId])
+  @@map("event_prices")
+}
+
+model Auditorium {
+  id                    String   @id @default(uuid()) @db.Uuid
+  cinemaId              String   @map("cinema_id") @db.Uuid
+  name                  String
+  capacity              Int
+  layout                Json     @default("{}")
+  defaultSetupMinutes   Int      @default(0) @map("default_setup_minutes")
+  defaultCleanupMinutes Int      @default(0) @map("default_cleanup_minutes")
+  isActive              Boolean  @default(true) @map("is_active")
+  createdAt             DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt             DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  cinema        Cinema  @relation(fields: [cinemaId], references: [id], onDelete: Restrict)
+  seats         Seat[]
+  shows         Show[]
+  defaultEvents Event[] @relation("EventDefaultAuditorium")
+
+  @@map("auditoriums")
+}
+
+model Seat {
+  id             String   @id @default(uuid()) @db.Uuid
+  auditoriumId   String   @map("auditorium_id") @db.Uuid
+  rowLabel       String   @map("row_label")
+  seatNumber     Int      @map("seat_number")
+  seatCategoryId String   @map("seat_category_id") @db.Uuid
+  layoutX        Float?   @map("layout_x")
+  layoutY        Float?   @map("layout_y")
+  isActive       Boolean  @default(true) @map("is_active")
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt      DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  auditorium   Auditorium   @relation(fields: [auditoriumId], references: [id], onDelete: Restrict)
+  seatCategory SeatCategory @relation(fields: [seatCategoryId], references: [id], onDelete: Restrict)
+  showSeats    ShowSeat[]
+
+  @@unique([auditoriumId, rowLabel, seatNumber])
+  @@index([auditoriumId, isActive])
+  @@map("seats")
+}
+
+model Show {
+  id             String     @id @default(uuid()) @db.Uuid
+  cinemaId       String     @map("cinema_id") @db.Uuid
+  eventId        String     @map("event_id") @db.Uuid
+  auditoriumId   String     @map("auditorium_id") @db.Uuid
+  startsAt       DateTime   @map("starts_at") @db.Timestamptz(6)
+  endsAt         DateTime   @map("ends_at") @db.Timestamptz(6)
+  setupMinutes   Int        @default(0) @map("setup_minutes")
+  cleanupMinutes Int        @default(0) @map("cleanup_minutes")
+  occupiedFrom   DateTime   @map("occupied_from") @db.Timestamptz(6)
+  occupiedTo     DateTime   @map("occupied_to") @db.Timestamptz(6)
+  status         ShowStatus @default(scheduled)
+  createdBy      String     @map("created_by") @db.Uuid
+  createdAt      DateTime   @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt      DateTime   @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  cinema     Cinema      @relation(fields: [cinemaId], references: [id], onDelete: Restrict)
+  event      Event       @relation(fields: [eventId], references: [id], onDelete: Restrict)
+  auditorium Auditorium  @relation(fields: [auditoriumId], references: [id], onDelete: Restrict)
+  creator    AdminUser   @relation(fields: [createdBy], references: [id], onDelete: Restrict)
+  prices     ShowPrice[]
+  showSeats  ShowSeat[]
+
+  @@index([cinemaId, startsAt])
+  @@index([eventId, startsAt])
+  @@index([auditoriumId, startsAt])
+  @@map("shows")
+}
+
+model ShowPrice {
+  id             String   @id @default(uuid()) @db.Uuid
+  showId         String   @map("show_id") @db.Uuid
+  seatCategoryId String   @map("seat_category_id") @db.Uuid
+  price          Decimal  @db.Decimal(12, 2)
+  currency       String   @default("ETB") @db.Char(3)
+  isActive       Boolean  @default(true) @map("is_active")
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt      DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  show         Show         @relation(fields: [showId], references: [id], onDelete: Restrict)
+  seatCategory SeatCategory @relation(fields: [seatCategoryId], references: [id], onDelete: Restrict)
+
+  @@unique([showId, seatCategoryId])
+  @@map("show_prices")
+}
+
+model ShowSeat {
+  id            String    @id @default(uuid()) @db.Uuid
+  showId        String    @map("show_id") @db.Uuid
+  seatId        String    @map("seat_id") @db.Uuid
+  state         SeatState @default(available)
+  holdExpiresAt DateTime? @map("hold_expires_at") @db.Timestamptz(6)
+  reservationId String?   @map("reservation_id") @db.Uuid
+  createdAt     DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt     DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  show Show @relation(fields: [showId], references: [id], onDelete: Restrict)
+  seat Seat @relation(fields: [seatId], references: [id], onDelete: Restrict)
+
+  @@unique([showId, seatId])
+  @@index([showId, state])
+  @@map("show_seats")
 }

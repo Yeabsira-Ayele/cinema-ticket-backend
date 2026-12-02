@@ -26,6 +26,46 @@ const prisma = new PrismaClient({
 });
 
 try {
+  const cinemaId = '00000000-0000-4000-8000-000000000001';
+  await prisma.cinema.upsert({
+    where: { id: cinemaId },
+    update: {},
+    create: {
+      id: cinemaId,
+      name: 'Cinema',
+      timezone: 'Africa/Addis_Ababa',
+    },
+  });
+
+  const eventTypes = [
+    'Movies',
+    'Series',
+    'Festivals',
+    'Premieres',
+    'Special Events',
+    'Special Screenings',
+  ];
+  for (const [index, name] of eventTypes.entries()) {
+    const id = `10000000-0000-4000-8000-${String(index + 1).padStart(12, '0')}`;
+    if (!(await prisma.eventType.findUnique({ where: { id } }))) {
+      await prisma.eventType.create({
+        data: { id, cinemaId, name },
+      });
+    }
+  }
+
+  const seatCategories = [
+    { id: '20000000-0000-4000-8000-000000000001', code: 'standard', name: 'Standard' },
+    { id: '20000000-0000-4000-8000-000000000002', code: 'vip', name: 'VIP' },
+  ];
+  for (const category of seatCategories) {
+    if (!(await prisma.seatCategory.findUnique({ where: { id: category.id } }))) {
+      await prisma.seatCategory.create({
+        data: { ...category, cinemaId },
+      });
+    }
+  }
+
   const existing = await prisma.adminUser.findUnique({
     where: { email },
     select: { id: true },
