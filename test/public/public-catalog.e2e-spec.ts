@@ -1,4 +1,4 @@
-import { INestApplication, ValidationPipe } from '@nestjs/common';
+﻿import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import {
   AdminRole,
@@ -65,7 +65,11 @@ describe('Public catalog (e2e)', () => {
     }).format(date);
   }
 
-  async function createEvent(title: string, visibility = EventVisibility.public, status = EventStatus.published) {
+  async function createEvent(
+    title: string,
+    visibility = EventVisibility.public,
+    status = EventStatus.published,
+  ) {
     const event = await prisma.event.create({
       data: {
         cinemaId,
@@ -89,7 +93,11 @@ describe('Public catalog (e2e)', () => {
     return event;
   }
 
-  async function createShow(eventId: string, startsAt: Date, status = ShowStatus.scheduled) {
+  async function createShow(
+    eventId: string,
+    startsAt: Date,
+    status = ShowStatus.scheduled,
+  ) {
     const endsAt = new Date(startsAt.getTime() + 90 * 60 * 1000);
     const show = await prisma.show.create({
       data: {
@@ -216,16 +224,10 @@ describe('Public catalog (e2e)', () => {
     const baseStart = futureDate(5);
     const publicShow = await createShow(publicEvent.id, baseStart);
     publicShowId = publicShow.id;
-    draftShowId = (
-      await createShow(draftEvent.id, futureDate(10))
-    ).id;
-    unpublishedShowId = (
-      await createShow(unpublishedEvent.id, futureDate(11))
-    ).id;
-    const privateShow = await createShow(
-      invitationEvent.id,
-      futureDate(6),
-    );
+    draftShowId = (await createShow(draftEvent.id, futureDate(10))).id;
+    unpublishedShowId = (await createShow(unpublishedEvent.id, futureDate(11)))
+      .id;
+    const privateShow = await createShow(invitationEvent.id, futureDate(6));
     privateShowId = privateShow.id;
     pastShowId = (await createShow(publicEvent.id, futureDate(-2))).id;
     cancelledShowId = (
@@ -243,9 +245,26 @@ describe('Public catalog (e2e)', () => {
     const now = Date.now();
     const bookedReservationId = randomUUID();
     const inventory = [
-      { id: randomUUID(), showId: publicShow.id, seatId: eventSeatIds[0]!, state: SeatState.available },
-      { id: randomUUID(), showId: publicShow.id, seatId: eventSeatIds[1]!, state: SeatState.held, holdExpiresAt: new Date(now + 60_000) },
-      { id: randomUUID(), showId: publicShow.id, seatId: eventSeatIds[2]!, state: SeatState.held, holdExpiresAt: new Date(now - 60_000) },
+      {
+        id: randomUUID(),
+        showId: publicShow.id,
+        seatId: eventSeatIds[0]!,
+        state: SeatState.available,
+      },
+      {
+        id: randomUUID(),
+        showId: publicShow.id,
+        seatId: eventSeatIds[1]!,
+        state: SeatState.held,
+        holdExpiresAt: new Date(now + 60_000),
+      },
+      {
+        id: randomUUID(),
+        showId: publicShow.id,
+        seatId: eventSeatIds[2]!,
+        state: SeatState.held,
+        holdExpiresAt: new Date(now - 60_000),
+      },
       {
         id: randomUUID(),
         showId: publicShow.id,
@@ -253,7 +272,12 @@ describe('Public catalog (e2e)', () => {
         state: SeatState.booked,
         reservationId: bookedReservationId,
       },
-      { id: randomUUID(), showId: publicShow.id, seatId: seatIds[4]!, state: SeatState.available },
+      {
+        id: randomUUID(),
+        showId: publicShow.id,
+        seatId: seatIds[4]!,
+        state: SeatState.available,
+      },
     ];
     reservationIds.push(bookedReservationId);
     await prisma.reservation.create({
@@ -272,7 +296,9 @@ describe('Public catalog (e2e)', () => {
         reservationTokenExpiresAt: futureDate(10),
       },
     });
-    const createdInventory = await prisma.showSeat.createMany({ data: inventory });
+    const createdInventory = await prisma.showSeat.createMany({
+      data: inventory,
+    });
     expect(createdInventory.count).toBe(5);
   });
 
@@ -291,7 +317,9 @@ describe('Public catalog (e2e)', () => {
         });
         await tx.showPrice.deleteMany({ where: { showId: { in: showIds } } });
         await tx.show.deleteMany({ where: { id: { in: showIds } } });
-        await tx.eventPrice.deleteMany({ where: { eventId: { in: eventIds } } });
+        await tx.eventPrice.deleteMany({
+          where: { eventId: { in: eventIds } },
+        });
         await tx.event.deleteMany({ where: { id: { in: eventIds } } });
         await tx.seat.deleteMany({ where: { id: { in: seatIds } } });
         await tx.auditorium.deleteMany({ where: { id: auditoriumId } });
@@ -369,28 +397,27 @@ describe('Public catalog (e2e)', () => {
         `/public/events?typeId=${eventTypeId}&q=${encodeURIComponent(names.public)}&from=${date}&to=${date}`,
       )
       .expect(200);
-    expect(filtered.body.data.map((event: { id: string }) => event.id)).toEqual([
-      publicEventId,
-    ]);
+    expect(filtered.body.data.map((event: { id: string }) => event.id)).toEqual(
+      [publicEventId],
+    );
 
     const titleSorted = await request(app.getHttpServer())
       .get(
         `/public/events?q=${encodeURIComponent(names.sortPrefix)}&sort=title:asc`,
       )
       .expect(200);
-    expect(titleSorted.body.data.map((event: { id: string }) => event.id)).toEqual(
-      sortEventIds,
-    );
+    expect(
+      titleSorted.body.data.map((event: { id: string }) => event.id),
+    ).toEqual(sortEventIds);
 
     const timeSorted = await request(app.getHttpServer())
       .get(
         `/public/events?q=${encodeURIComponent(names.sortPrefix)}&sort=nextShowAt:desc`,
       )
       .expect(200);
-    expect(timeSorted.body.data.map((event: { id: string }) => event.id)).toEqual([
-      sortEventIds[0],
-      sortEventIds[1],
-    ]);
+    expect(
+      timeSorted.body.data.map((event: { id: string }) => event.id),
+    ).toEqual([sortEventIds[0], sortEventIds[1]]);
     expect(timeSorted.body.data[0].nextShowAt).toBe(
       sortShowDates[0]!.toISOString(),
     );
@@ -427,9 +454,9 @@ describe('Public catalog (e2e)', () => {
     const showsResponse = await request(app.getHttpServer())
       .get(`/public/events/${publicEventId}/shows`)
       .expect(200);
-    expect(showsResponse.body.data.map((show: { id: string }) => show.id)).toEqual([
-      publicShowId,
-    ]);
+    expect(
+      showsResponse.body.data.map((show: { id: string }) => show.id),
+    ).toEqual([publicShowId]);
     expect(JSON.stringify(showsResponse.body)).not.toMatch(
       /setupMinutes|cleanupMinutes|occupiedFrom|occupiedTo/i,
     );
@@ -442,9 +469,7 @@ describe('Public catalog (e2e)', () => {
     expect(mapResponse.headers['cache-control']).toBe('no-store');
     expect(mapResponse.body.data.seats).toHaveLength(4);
     expect(
-      mapResponse.body.data.seats.map(
-        (seat: { state: string }) => seat.state,
-      ),
+      mapResponse.body.data.seats.map((seat: { state: string }) => seat.state),
     ).toEqual(['available', 'held', 'available', 'booked']);
     expect(JSON.stringify(mapResponse.body)).not.toMatch(
       /reservationId|holdExpiresAt|holder|setupMinutes|cleanupMinutes|occupiedFrom|occupiedTo/i,
@@ -459,119 +484,6 @@ describe('Public catalog (e2e)', () => {
       booked: 1,
     });
 
-    it('creates only one reservation when two requests hold the same seat', async () => {
-      const event = await createEvent(`Concurrent reservation ${suffix}`);
-      const show = await createShow(event.id, futureDate(15));
-      await prisma.showSeat.create({
-        data: { showId: show.id, seatId: seatIds[0]! },
-      });
-
-      const body = {
-        seatIds: [seatIds[0]!],
-        contact: {
-          fullName: 'Concurrent Guest',
-          email: `Concurrent-${suffix}@example.test`,
-          phone: '+251911223344',
-        },
-        language: 'en',
-      };
-      const responses = await Promise.all([
-        request(app.getHttpServer())
-          .post(`/public/shows/${show.id}/reservations`)
-          .send(body),
-        request(app.getHttpServer())
-          .post(`/public/shows/${show.id}/reservations`)
-          .send(body),
-      ]);
-
-      expect(
-        responses
-          .map(({ status }) => status)
-          .sort((left, right) => left - right),
-      ).toEqual([201, 409]);
-      const created = responses.find(({ status }) => status === 201)!;
-      const conflict = responses.find(({ status }) => status === 409)!;
-      const reservation = created.body.data.reservation as {
-        id: string;
-        publicReference: string;
-        status: string;
-        source: string;
-        showId: string;
-        items: Array<{
-          seatId: string;
-          rowLabel: string;
-          seatNumber: number;
-          unitPrice: string;
-        }>;
-        totalAmount: string;
-        currency: string;
-        holdExpiresAt: string;
-        createdAt: string;
-      };
-      reservationIds.push(reservation.id);
-      expect(reservation).toMatchObject({
-        status: 'pending_payment',
-        source: 'online',
-        showId: show.id,
-        totalAmount: '350.00',
-        currency: 'ETB',
-      });
-      expect(reservation.publicReference).toMatch(/^CTB-[A-Z2-9]{8}$/);
-      expect(reservation.items).toEqual([
-        {
-          seatId: seatIds[0],
-          rowLabel: 'A',
-          seatNumber: 1,
-          unitPrice: '350.00',
-        },
-      ]);
-      expect(new Date(reservation.holdExpiresAt).getTime()).toBeGreaterThan(
-        Date.now() + 9 * 60 * 1000,
-      );
-      expect(created.body.data.reservationToken).toMatch(/^rt_[a-f0-9]{64}$/);
-      expect(conflict.body.error).toMatchObject({
-        code: 'SEAT_UNAVAILABLE',
-        details: { seatIds: [seatIds[0]] },
-      });
-
-      const stored = await prisma.reservation.findUniqueOrThrow({
-        where: { id: reservation.id },
-        select: { contactEmail: true, reservationTokenHash: true },
-      });
-      expect(stored.contactEmail).toBe(body.contact.email.toLowerCase());
-      expect(stored.reservationTokenHash).not.toBe(
-        created.body.data.reservationToken,
-      );
-      expect(stored.reservationTokenHash).toHaveLength(64);
-    });
-
-    it('rejects a reservation when the auditorium is closed during the show', async () => {
-      const event = await createEvent(`Closed auditorium ${suffix}`);
-      const show = await createShow(event.id, futureDate(20));
-      await prisma.auditoriumClosure.create({
-        data: {
-          auditoriumId,
-          reason: 'E2E closure',
-          startsAt: new Date(show.startsAt.getTime() - 60 * 60 * 1000),
-          endsAt: new Date(show.endsAt.getTime() + 60 * 60 * 1000),
-          createdBy: adminId,
-        },
-      });
-
-      const response = await request(app.getHttpServer())
-        .post(`/public/shows/${show.id}/reservations`)
-        .send({
-          seatIds: [seatIds[0]!],
-          contact: {
-            fullName: 'Closed Show Guest',
-            email: 'closed-show@example.test',
-            phone: '+251911223344',
-          },
-          language: 'en',
-        })
-        .expect(422);
-      expect(response.body.error.code).toBe('SHOW_NOT_BOOKABLE');
-    });
     const counts = mapResponse.body.data.seats.reduce(
       (acc: Record<string, number>, seat: { state: string }) => {
         acc[seat.state] = (acc[seat.state] ?? 0) + 1;
@@ -589,13 +501,124 @@ describe('Public catalog (e2e)', () => {
     );
   });
 
+  it('creates only one reservation when two requests hold the same seat', async () => {
+    const event = await createEvent(`Concurrent reservation ${suffix}`);
+    const show = await createShow(event.id, futureDate(15));
+    await prisma.showSeat.create({
+      data: { showId: show.id, seatId: seatIds[0]! },
+    });
+
+    const body = {
+      seatIds: [seatIds[0]!],
+      contact: {
+        fullName: 'Concurrent Guest',
+        email: `Concurrent-${suffix}@example.test`,
+        phone: '+251911223344',
+      },
+      language: 'en',
+    };
+    const responses = await Promise.all([
+      request(app.getHttpServer())
+        .post(`/public/shows/${show.id}/reservations`)
+        .send(body),
+      request(app.getHttpServer())
+        .post(`/public/shows/${show.id}/reservations`)
+        .send(body),
+    ]);
+
+    expect(
+      responses.map(({ status }) => status).sort((left, right) => left - right),
+    ).toEqual([201, 409]);
+    const created = responses.find(({ status }) => status === 201)!;
+    const conflict = responses.find(({ status }) => status === 409)!;
+    const reservation = created.body.data.reservation as {
+      id: string;
+      publicReference: string;
+      status: string;
+      source: string;
+      showId: string;
+      items: Array<{
+        seatId: string;
+        rowLabel: string;
+        seatNumber: number;
+        unitPrice: string;
+      }>;
+      totalAmount: string;
+      currency: string;
+      holdExpiresAt: string;
+      createdAt: string;
+    };
+    reservationIds.push(reservation.id);
+    expect(reservation).toMatchObject({
+      status: 'pending_payment',
+      source: 'online',
+      showId: show.id,
+      totalAmount: '350.00',
+      currency: 'ETB',
+    });
+    expect(reservation.publicReference).toMatch(/^CTB-[A-Z2-9]{8}$/);
+    expect(reservation.items).toEqual([
+      {
+        seatId: seatIds[0],
+        rowLabel: 'A',
+        seatNumber: 1,
+        unitPrice: '350.00',
+      },
+    ]);
+    expect(new Date(reservation.holdExpiresAt).getTime()).toBeGreaterThan(
+      Date.now() + 9 * 60 * 1000,
+    );
+    expect(created.body.data.reservationToken).toMatch(/^rt_[a-f0-9]{64}$/);
+    expect(conflict.body.error).toMatchObject({
+      code: 'SEAT_UNAVAILABLE',
+      details: { seatIds: [seatIds[0]] },
+    });
+
+    const stored = await prisma.reservation.findUniqueOrThrow({
+      where: { id: reservation.id },
+      select: { contactEmail: true, reservationTokenHash: true },
+    });
+    expect(stored.contactEmail).toBe(body.contact.email.toLowerCase());
+    expect(stored.reservationTokenHash).not.toBe(
+      created.body.data.reservationToken,
+    );
+    expect(stored.reservationTokenHash).toHaveLength(64);
+  });
+
+  it('rejects a reservation when the auditorium is closed during the show', async () => {
+    const event = await createEvent(`Closed auditorium ${suffix}`);
+    const show = await createShow(event.id, futureDate(20));
+    await prisma.auditoriumClosure.create({
+      data: {
+        auditoriumId,
+        reason: 'E2E closure',
+        startsAt: new Date(show.startsAt.getTime() - 60 * 60 * 1000),
+        endsAt: new Date(show.endsAt.getTime() + 60 * 60 * 1000),
+        createdBy: adminId,
+      },
+    });
+
+    const response = await request(app.getHttpServer())
+      .post(`/public/shows/${show.id}/reservations`)
+      .send({
+        seatIds: [seatIds[0]!],
+        contact: {
+          fullName: 'Closed Show Guest',
+          email: 'closed-show@example.test',
+          phone: '+251911223344',
+        },
+        language: 'en',
+      })
+      .expect(422);
+    expect(response.body.error.code).toBe('SHOW_NOT_BOOKABLE');
+  });
+
   it('keeps admin routes protected and returns an error envelope when rate limited', async () => {
     await request(app.getHttpServer()).get('/admin/events').expect(401);
 
     const statuses: number[] = [];
     let rateLimitedResponse:
-      | { body: { error?: { code?: string } }; status: number }
-      | undefined;
+      { body: { error?: { code?: string } }; status: number } | undefined;
     for (let index = 0; index < 121; index += 1) {
       const response = await request(app.getHttpServer()).get('/public/cinema');
       statuses.push(response.status);
