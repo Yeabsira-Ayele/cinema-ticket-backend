@@ -45,7 +45,7 @@ jobs:
       - run: npm run db:generate
       - run: npx prisma validate
       - run: npx prisma migrate deploy
-      - run: npx eslint "src/**/*.ts" "test/**/*.ts"
+      - run: npm run lint
       - run: npm run build
       - run: npm test
       - run: npm run test:e2e
