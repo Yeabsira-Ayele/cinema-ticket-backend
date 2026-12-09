@@ -1,4 +1,4 @@
-import { INestApplication, ValidationPipe } from '@nestjs/common';
+﻿import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { JwtService } from '@nestjs/jwt';
 import { AdminRole } from '@prisma/client';
@@ -93,9 +93,7 @@ describe('Back-office catalog (e2e)', () => {
         durationMinutes: 90,
         ...(prices
           ? {
-              prices: [
-                { seatCategoryId: standardCategoryId, price: '350.00' },
-              ],
+              prices: [{ seatCategoryId: standardCategoryId, price: '350.00' }],
             }
           : { prices: [] }),
       })
@@ -199,7 +197,9 @@ describe('Back-office catalog (e2e)', () => {
             select: { id: true },
           })
         ).map(({ id }) => id);
-        await tx.eventPrice.deleteMany({ where: { eventId: { in: eventIds } } });
+        await tx.eventPrice.deleteMany({
+          where: { eventId: { in: eventIds } },
+        });
         await tx.event.deleteMany({ where: { cinemaId } });
         await tx.seat.deleteMany({
           where: { auditorium: { cinemaId } },
@@ -264,9 +264,7 @@ describe('Back-office catalog (e2e)', () => {
     expect(showResponse.body.data.prices).toHaveLength(2);
     expect(showResponse.body.data.prices[0].price).toMatch(/^\d+\.\d{2}$/);
     const showId = showResponse.body.data.id as string;
-    await expect(
-      prisma.showSeat.count({ where: { showId } }),
-    ).resolves.toBe(2);
+    await expect(prisma.showSeat.count({ where: { showId } })).resolves.toBe(2);
   });
 
   it('rejects overlapping shows, including cleanup-buffer-only overlap', async () => {
@@ -328,13 +326,19 @@ describe('Back-office catalog (e2e)', () => {
       auditoriumOne.id,
       startsAt,
       endsAt,
-    ).then((response) => response.expect(201));
+    ).then((response) => {
+      expect(response.status).toBe(201);
+      return response;
+    });
     const second = await createShow(
       event.id,
       auditoriumTwo.id,
       startsAt,
       endsAt,
-    ).then((response) => response.expect(201));
+    ).then((response) => {
+      expect(response.status).toBe(201);
+      return response;
+    });
 
     const firstShowId = first.body.data.id as string;
     const firstSeatId = (
@@ -371,7 +375,10 @@ describe('Back-office catalog (e2e)', () => {
       auditorium.id,
       startsAt,
       endsAt,
-    ).then((response) => response.expect(201));
+    ).then((response) => {
+      expect(response.status).toBe(201);
+      return response;
+    });
     await request(app.getHttpServer())
       .patch(`/admin/shows/${show.body.data.id}`)
       .set('Authorization', `Bearer ${adminToken}`)
@@ -431,7 +438,10 @@ describe('Back-office catalog (e2e)', () => {
 
   it('returns 403 to STAFF for every catalog route', async () => {
     const id = '00000000-0000-4000-8000-000000000001';
-    const routes: Array<{ method: 'get' | 'post' | 'patch' | 'put'; path: string }> = [
+    const routes: Array<{
+      method: 'get' | 'post' | 'patch' | 'put';
+      path: string;
+    }> = [
       { method: 'get', path: '/admin/event-types' },
       { method: 'post', path: '/admin/event-types' },
       { method: 'patch', path: `/admin/event-types/${id}` },
@@ -459,11 +469,14 @@ describe('Back-office catalog (e2e)', () => {
     ];
 
     for (const route of routes) {
-      const call = request(app.getHttpServer())[route.method](route.path).set(
-        'Authorization',
-        `Bearer ${staffToken}`,
-      );
-      if (route.method === 'post' || route.method === 'patch' || route.method === 'put') {
+      const call = request(app.getHttpServer())
+        [route.method](route.path)
+        .set('Authorization', `Bearer ${staffToken}`);
+      if (
+        route.method === 'post' ||
+        route.method === 'patch' ||
+        route.method === 'put'
+      ) {
         await call.send({}).expect(403);
       } else {
         await call.expect(403);
