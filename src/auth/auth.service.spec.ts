@@ -20,6 +20,7 @@ describe('AuthService', () => {
     LOGIN_MAX_ATTEMPTS: '5',
     LOCKOUT_MINUTES: '15',
     REFRESH_TTL_DAYS: '7',
+    SESSION_IDLE_TTL_MINUTES: '30',
     JWT_ACCESS_TTL: '15m',
   };
 
@@ -54,8 +55,8 @@ describe('AuthService', () => {
         findUnique: vi.fn(),
         updateMany: vi.fn(),
       },
-      $transaction: vi.fn(
-        async (queries: Promise<unknown>[]) => Promise.all(queries),
+      $transaction: vi.fn(async (queries: Promise<unknown>[]) =>
+        Promise.all(queries),
       ),
     };
     jwt = { signAsync: vi.fn().mockResolvedValue('access-token') };
@@ -198,6 +199,7 @@ describe('AuthService', () => {
       adminId,
       refreshTokenHash: createHash('sha256').update(refreshToken).digest('hex'),
       expiresAt: new Date(Date.now() + 60_000),
+      lastActivityAt: new Date(),
       revokedAt: null,
       admin: { id: adminId, role: AdminRole.ADMIN, isActive: true },
     });
@@ -245,6 +247,29 @@ describe('AuthService', () => {
       expect.objectContaining({
         action: 'auth.refresh.reuse',
         adminId,
+      }),
+    );
+  });
+
+  it('rejects and revokes an idle refresh session', async () => {
+    const refreshToken = 'idle-refresh-token';
+    const expiredActivity = new Date(Date.now() - 31 * 60_000);
+    prisma.adminSession.findUnique.mockResolvedValue({
+      id: 'idle-session-id',
+      adminId,
+      expiresAt: new Date(Date.now() + 60_000),
+      lastActivityAt: expiredActivity,
+      revokedAt: null,
+      admin: { id: adminId, role: AdminRole.ADMIN, isActive: true },
+    });
+
+    await expect(service.refresh(refreshToken, request)).rejects.toThrow(
+      'Invalid refresh token',
+    );
+    expect(prisma.adminSession.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: 'idle-session-id', revokedAt: null },
+        data: { revokedAt: expect.any(Date) },
       }),
     );
   });

@@ -5,7 +5,7 @@ import { AuditQueryDto } from './dto/audit-query.dto.js';
 import { AuditService } from './audit.service.js';
 
 @Controller('audit-logs')
-@Roles(Role.ADMIN)
+@Roles(Role.OWNER)
 export class AuditController {
   constructor(private readonly auditService: AuditService) {}
 

@@ -16,7 +16,7 @@ interface AccessTokenPayload {
 @Injectable()
 export class JwtStrategy extends PassportStrategy(Strategy) {
   constructor(
-    config: ConfigService,
+    private readonly config: ConfigService,
     private readonly prisma: PrismaService,
   ) {
     super({
@@ -55,19 +55,42 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
       throw new UnauthorizedException();
     }
 
+    const now = new Date();
+    const idleCutoff = new Date(
+      now.getTime() -
+        Number(this.config.getOrThrow('SESSION_IDLE_TTL_MINUTES')) * 60_000,
+    );
     const session = await this.prisma.adminSession.findFirst({
       where: {
         id: payload.sid,
         adminId: admin.id,
         revokedAt: null,
-        expiresAt: { gt: new Date() },
+        expiresAt: { gt: now },
       },
-      select: { id: true },
+      select: { id: true, lastActivityAt: true },
     });
 
-    if (!session) {
+    if (!session || session.lastActivityAt <= idleCutoff) {
+      if (session) {
+        await this.prisma.adminSession.updateMany({
+          where: { id: session.id, revokedAt: null },
+          data: { revokedAt: now },
+        });
+      }
       throw new UnauthorizedException();
     }
+
+    const touched = await this.prisma.adminSession.updateMany({
+      where: {
+        id: session.id,
+        adminId: admin.id,
+        revokedAt: null,
+        expiresAt: { gt: now },
+        lastActivityAt: { gt: idleCutoff },
+      },
+      data: { lastActivityAt: now },
+    });
+    if (touched.count !== 1) throw new UnauthorizedException();
 
     return {
       id: admin.id,

@@ -52,6 +52,7 @@ export class AuthService {
   private readonly loginMaxAttempts: number;
   private readonly lockoutMilliseconds: number;
   private readonly refreshTtlDays: number;
+  private readonly sessionIdleTtlMilliseconds: number;
   private readonly accessTokenTtlSeconds: number;
   private readonly dummyPasswordHash: Promise<string>;
 
@@ -67,6 +68,8 @@ export class AuthService {
     this.lockoutMilliseconds =
       Number(this.config.getOrThrow('LOCKOUT_MINUTES')) * 60_000;
     this.refreshTtlDays = Number(this.config.getOrThrow('REFRESH_TTL_DAYS'));
+    this.sessionIdleTtlMilliseconds =
+      Number(this.config.getOrThrow('SESSION_IDLE_TTL_MINUTES')) * 60_000;
     this.accessTokenTtlSeconds = parseJwtTtlSeconds(
       this.config.getOrThrow<string>('JWT_ACCESS_TTL'),
     );
@@ -172,6 +175,7 @@ export class AuthService {
         id: true,
         adminId: true,
         expiresAt: true,
+        lastActivityAt: true,
         revokedAt: true,
         admin: {
           select: { id: true, role: true, isActive: true },
@@ -206,7 +210,14 @@ export class AuthService {
     }
 
     const now = new Date();
-    if (oldSession.expiresAt <= now || !oldSession.admin.isActive) {
+    const idleCutoff = new Date(
+      now.getTime() - this.sessionIdleTtlMilliseconds,
+    );
+    if (
+      oldSession.expiresAt <= now ||
+      oldSession.lastActivityAt <= idleCutoff ||
+      !oldSession.admin.isActive
+    ) {
       await this.prisma.adminSession.updateMany({
         where: { id: oldSession.id, revokedAt: null },
         data: { revokedAt: now },
@@ -247,6 +258,7 @@ export class AuthService {
             userAgent: req.get('user-agent')?.slice(0, 512),
             ipAddress: req.ip?.slice(0, 45),
             expiresAt: new Date(now.getTime() + refreshTokenTtlSeconds * 1000),
+            lastActivityAt: now,
           },
           select: { id: true },
         });

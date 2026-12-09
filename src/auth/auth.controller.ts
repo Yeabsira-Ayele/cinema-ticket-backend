@@ -116,7 +116,7 @@ export class AuthController {
     });
     response.cookie('refreshToken', tokens.refreshToken, {
       ...cookieOptions,
-      path: '/auth',
+      path: '/',
       maxAge: tokens.refreshTokenTtlSeconds * 1000,
     });
   }
@@ -129,6 +129,6 @@ export class AuthController {
       domain: this.config.get<string>('COOKIE_DOMAIN') || undefined,
     };
     response.clearCookie('accessToken', { ...cookieOptions, path: '/' });
-    response.clearCookie('refreshToken', { ...cookieOptions, path: '/auth' });
+    response.clearCookie('refreshToken', { ...cookieOptions, path: '/' });
   }
 }

@@ -22,7 +22,7 @@ import { ResetAdminPasswordDto } from './dto/reset-admin-password.dto.js';
 import { UpdateAdminUserDto } from './dto/update-admin-user.dto.js';
 
 @Controller('admin-users')
-@Roles(Role.ADMIN)
+@Roles(Role.OWNER)
 export class AdminUsersController {
   constructor(private readonly adminUsersService: AdminUsersService) {}
 

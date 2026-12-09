@@ -12,6 +12,7 @@ import { PrismaService } from '../../src/prisma/prisma.service.js';
 
 const adminId = '20fd57dd-bc7e-44a5-babc-5af85139d321';
 const staffId = 'c0f13b9a-700c-4864-80d3-23318b74ae60';
+const ownerId = 'bb5772cd-fca5-4fde-9431-e60a6e31fa3b';
 const adminPassword = 'valid-admin-password';
 
 interface TestAdmin {
@@ -35,6 +36,7 @@ interface TestSession {
   userAgent: string | null;
   ipAddress: string | null;
   expiresAt: Date;
+  lastActivityAt: Date;
   revokedAt: Date | null;
   createdAt: Date;
 }
@@ -62,6 +64,19 @@ function createPrismaMock(passwordHash: string) {
     email: 'staff@example.com',
     passwordHash,
     role: AdminRole.STAFF,
+    isActive: true,
+    failedLoginAttempts: 0,
+    lockedUntil: null,
+    lastLoginAt: null,
+    createdAt: now,
+    updatedAt: now,
+  });
+  users.set(ownerId, {
+    id: ownerId,
+    username: 'owner',
+    email: 'owner@example.com',
+    passwordHash,
+    role: AdminRole.OWNER,
     isActive: true,
     failedLoginAttempts: 0,
     lockedUntil: null,
@@ -111,10 +126,15 @@ function createPrismaMock(passwordHash: string) {
     },
     adminSession: {
       create: async (args: {
-        data: Omit<TestSession, 'id' | 'revokedAt' | 'createdAt'>;
+        data: Omit<
+          TestSession,
+          'id' | 'revokedAt' | 'createdAt' | 'lastActivityAt'
+        > &
+          Partial<Pick<TestSession, 'lastActivityAt'>>;
       }) => {
         const session: TestSession = {
           ...args.data,
+          lastActivityAt: args.data.lastActivityAt ?? new Date(),
           id: randomUUID(),
           revokedAt: null,
           createdAt: new Date(),
@@ -147,21 +167,34 @@ function createPrismaMock(passwordHash: string) {
           session.adminId === args.where.adminId &&
           session.revokedAt === null &&
           session.expiresAt > args.where.expiresAt.gt
-          ? { id: session.id }
+          ? { id: session.id, lastActivityAt: session.lastActivityAt }
           : null;
       },
       updateMany: async (args: {
-        where: { id?: string; adminId?: string; revokedAt?: null };
-        data: { revokedAt: Date };
+        where: {
+          id?: string;
+          adminId?: string;
+          revokedAt?: null;
+          expiresAt?: { gt: Date };
+          lastActivityAt?: { gt: Date };
+        };
+        data: { revokedAt?: Date; lastActivityAt?: Date };
       }) => {
         let count = 0;
         for (const session of sessions.values()) {
           if (
             (!args.where.id || session.id === args.where.id) &&
             (!args.where.adminId || session.adminId === args.where.adminId) &&
-            (args.where.revokedAt !== null || session.revokedAt === null)
+            (args.where.revokedAt !== null || session.revokedAt === null) &&
+            (!args.where.expiresAt ||
+              session.expiresAt > args.where.expiresAt.gt) &&
+            (!args.where.lastActivityAt ||
+              session.lastActivityAt > args.where.lastActivityAt.gt)
           ) {
-            session.revokedAt = args.data.revokedAt;
+            if (args.data.revokedAt) session.revokedAt = args.data.revokedAt;
+            if (args.data.lastActivityAt) {
+              session.lastActivityAt = args.data.lastActivityAt;
+            }
             count += 1;
           }
         }
@@ -191,6 +224,7 @@ function createPrismaMock(passwordHash: string) {
         userAgent: null,
         ipAddress: null,
         expiresAt: new Date(Date.now() + 60_000),
+        lastActivityAt: new Date(),
         revokedAt: null,
         createdAt: new Date(),
       };
@@ -277,7 +311,7 @@ describe('Admin authentication (e2e)', () => {
     expect(accessCookie).toContain('HttpOnly');
     expect(accessCookie).toContain('Secure');
     expect(accessCookie).toContain('SameSite=Strict');
-    expect(refreshCookie).toContain('Path=/auth;');
+    expect(refreshCookie).toContain('Path=/;');
 
     await request(app.getHttpServer())
       .post('/auth/logout')
@@ -304,5 +338,69 @@ describe('Admin authentication (e2e)', () => {
       .get('/auth/me')
       .set('Authorization', `Bearer ${token}`)
       .expect(401);
+  });
+
+  it('authenticates an OWNER and reports the server role', async () => {
+    const login = await request(app.getHttpServer())
+      .post('/auth/login')
+      .send({ identifier: 'owner@example.com', password: adminPassword })
+      .expect(201);
+    const accessCookie = (login.headers['set-cookie'] as string[]).find(
+      (cookie) => cookie.startsWith('accessToken='),
+    );
+
+    const response = await request(app.getHttpServer())
+      .get('/auth/me')
+      .set('Cookie', accessCookie?.split(';')[0] ?? '')
+      .expect(200);
+    expect(response.body).toMatchObject({
+      id: ownerId,
+      role: AdminRole.OWNER,
+    });
+  });
+
+  it('rejects a cookie-authenticated state change from an untrusted origin', async () => {
+    await request(app.getHttpServer())
+      .post('/auth/refresh')
+      .set('Cookie', 'refreshToken=present')
+      .set('Origin', 'https://untrusted.example')
+      .expect(403);
+  });
+
+  it('revokes an idle session when its access token is used', async () => {
+    const admin = store.users.get(adminId)!;
+    const session = store.addSession(admin);
+    session.lastActivityAt = new Date(Date.now() - 31 * 60_000);
+    const token = await app.get(JwtService).signAsync({
+      sub: admin.id,
+      role: admin.role,
+      sid: session.id,
+    });
+
+    await request(app.getHttpServer())
+      .get('/auth/me')
+      .set('Authorization', `Bearer ${token}`)
+      .expect(401);
+    expect(session.revokedAt).toBeInstanceOf(Date);
+  });
+
+  it('extends the inactivity window after an authenticated request', async () => {
+    const admin = store.users.get(adminId)!;
+    const session = store.addSession(admin);
+    const previousActivity = new Date(Date.now() - 60_000);
+    session.lastActivityAt = previousActivity;
+    const token = await app.get(JwtService).signAsync({
+      sub: admin.id,
+      role: admin.role,
+      sid: session.id,
+    });
+
+    await request(app.getHttpServer())
+      .get('/auth/me')
+      .set('Authorization', `Bearer ${token}`)
+      .expect(200);
+    expect(session.lastActivityAt.getTime()).toBeGreaterThan(
+      previousActivity.getTime(),
+    );
   });
 });

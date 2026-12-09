@@ -15,6 +15,7 @@ import { ContentModule } from './content/content.module.js';
 import { configurationValidationSchema } from './config/configuration.js';
 import { JwtAuthGuard } from './common/guards/jwt-auth.guard.js';
 import { RolesGuard } from './common/guards/roles.guard.js';
+import { CsrfGuard } from './common/guards/csrf.guard.js';
 import { HealthModule } from './health/health.module.js';
 import { PaymentsModule } from './payments/payments.module.js';
 import { PublicCatalogModule } from './public-catalog/public-catalog.module.js';
@@ -52,6 +53,7 @@ import { AuditInterceptor } from './audit/audit.interceptor.js';
     AppService,
     { provide: APP_GUARD, useClass: JwtAuthGuard },
     { provide: APP_GUARD, useClass: RolesGuard },
+    { provide: APP_GUARD, useClass: CsrfGuard },
     { provide: APP_INTERCEPTOR, useClass: AuditInterceptor },
   ],
 })

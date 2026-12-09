@@ -41,6 +41,10 @@ describe('RolesGuard', () => {
     expect(canActivate(AdminRole.ADMIN)).toBe(true);
   });
 
+  it('allows OWNER on ADMIN routes', () => {
+    expect(canActivate(AdminRole.OWNER)).toBe(true);
+  });
+
   it('allows any authenticated role when a route has no role metadata', () => {
     expect(guard.canActivate(unannotatedContext)).toBe(true);
   });
