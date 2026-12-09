@@ -822,3 +822,173 @@ auditoriums may overlap.
   }
 }
 ```
+
+## Public catalog API
+
+These read-only routes require no authentication or cookies. Public events are
+visible only when `status = published` and `visibility = public`; draft,
+unpublished, cancelled, and invitation-only events are hidden with
+`404 NOT_FOUND` on detail, show, and seat-map requests. Event-list `from` and
+`to` dates filter future scheduled show times in the cinema's timezone.
+The cinema is selected by `DEFAULT_CINEMA_ID` (the seeded default cinema ID
+unless configured otherwise); clients cannot select a tenant.
+Buffers, reservation IDs, holder identity, and hold-expiry values are never
+returned. List pagination uses `page` (default 1) and `pageSize` (default 25,
+maximum 100). Event sorting supports `title` and `nextShowAt`; the default is
+`nextShowAt:asc`. Public endpoints are limited to 120 requests per minute per
+IP by default; `PUBLIC_RATE_LIMIT` configures the limit.
+
+### `GET /public/cinema`
+
+Response:
+
+```json
+{
+  "data": {
+    "name": "Cinema",
+    "address": "Addis Ababa",
+    "phone": "+251911223344",
+    "email": "info@example.com",
+    "timezone": "Africa/Addis_Ababa"
+  },
+  "meta": {}
+}
+```
+
+### `GET /public/event-types`
+
+Response:
+
+```json
+{
+  "data": [
+    { "id": "10000000-0000-4000-8000-000000000001", "name": "Movies" }
+  ],
+  "meta": {}
+}
+```
+
+### `GET /public/events`
+
+Example request:
+`GET /public/events?typeId=10000000-0000-4000-8000-000000000001&q=dune&from=2026-12-05&to=2026-12-12&sort=nextShowAt:asc&page=1&pageSize=25`
+
+Response:
+
+```json
+{
+  "data": [
+    {
+      "id": "50000000-0000-4000-8000-000000000001",
+      "title": "Dune: Part Three",
+      "type": { "id": "10000000-0000-4000-8000-000000000001", "name": "Movies" },
+      "durationMinutes": 155,
+      "posterUrl": null,
+      "nextShowAt": "2026-12-05T15:30:00.000Z",
+      "fromPrice": "350.00"
+    }
+  ],
+  "meta": { "page": 1, "pageSize": 25, "total": 1, "totalPages": 1 }
+}
+```
+
+### `GET /public/events/{eventId}`
+
+Response:
+
+```json
+{
+  "data": {
+    "id": "50000000-0000-4000-8000-000000000001",
+    "title": "Dune: Part Three",
+    "type": { "id": "10000000-0000-4000-8000-000000000001", "name": "Movies" },
+    "description": "A science-fiction feature.",
+    "durationMinutes": 155,
+    "posterUrl": null,
+    "prices": [
+      {
+        "seatCategory": { "id": "20000000-0000-4000-8000-000000000001", "code": "standard", "name": "Standard" },
+        "price": "350.00",
+        "currency": "ETB"
+      }
+    ]
+  },
+  "meta": {}
+}
+```
+
+### `GET /public/events/{eventId}/shows`
+
+Only future shows with `status = scheduled` are returned.
+
+Response:
+
+```json
+{
+  "data": [
+    {
+      "id": "60000000-0000-4000-8000-000000000001",
+      "startsAt": "2026-12-05T15:30:00.000Z",
+      "endsAt": "2026-12-05T18:05:00.000Z",
+      "auditorium": { "id": "30000000-0000-4000-8000-000000000001", "name": "Main Hall" }
+    }
+  ],
+  "meta": { "page": 1, "pageSize": 25, "total": 1, "totalPages": 1 }
+}
+```
+
+### `GET /public/shows/{showId}`
+
+Response:
+
+```json
+{
+  "data": {
+    "id": "60000000-0000-4000-8000-000000000001",
+    "startsAt": "2026-12-05T15:30:00.000Z",
+    "endsAt": "2026-12-05T18:05:00.000Z",
+    "auditorium": { "name": "Main Hall" },
+    "prices": [
+      {
+        "seatCategory": { "id": "20000000-0000-4000-8000-000000000001", "code": "standard", "name": "Standard" },
+        "price": "350.00",
+        "currency": "ETB"
+      }
+    ],
+    "availability": { "available": 40, "held": 2, "booked": 3 }
+  },
+  "meta": {}
+}
+```
+
+### `GET /public/shows/{showId}/seats`
+
+Returns active seats only. An expired `held` seat is represented as
+`available`; a `held` row with no expiry remains held. The response is marked
+`Cache-Control: no-store`.
+
+Response:
+
+```json
+{
+  "data": {
+    "showId": "60000000-0000-4000-8000-000000000001",
+    "currency": "ETB",
+    "layout": { "rows": 12, "viewBox": [0, 0, 1200, 800] },
+    "seats": [
+      {
+        "seatId": "b1f20000-0000-4000-8000-000000000001",
+        "rowLabel": "A",
+        "seatNumber": 1,
+        "categoryCode": "standard",
+        "price": "350.00",
+        "state": "available",
+        "layoutX": 40,
+        "layoutY": 60
+      }
+    ],
+    "asOf": "2026-12-03T00:00:00.000Z"
+  },
+  "meta": {}
+}
+```

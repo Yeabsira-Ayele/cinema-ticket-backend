@@ -17,6 +17,7 @@ import { JwtAuthGuard } from './common/guards/jwt-auth.guard.js';
 import { RolesGuard } from './common/guards/roles.guard.js';
 import { HealthModule } from './health/health.module.js';
 import { PaymentsModule } from './payments/payments.module.js';
+import { PublicCatalogModule } from './public-catalog/public-catalog.module.js';
 import { PrismaModule } from './prisma/prisma.module.js';
 import { SchedulesModule } from './schedules/schedules.module.js';
 import { SeatsModule } from './seats/seats.module.js';
@@ -41,6 +42,7 @@ import { AuditInterceptor } from './audit/audit.interceptor.js';
     SeatsModule,
     BookingsModule,
     PaymentsModule,
+    PublicCatalogModule,
     TicketsModule,
     CheckInModule,
     HealthModule,

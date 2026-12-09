@@ -4,6 +4,10 @@ export const configurationValidationSchema = Joi.object({
   DATABASE_URL: Joi.string()
     .uri({ scheme: ['postgres', 'postgresql'] })
     .required(),
+  DEFAULT_CINEMA_ID: Joi.string()
+    .guid({ version: ['uuidv4'] })
+    .default('00000000-0000-4000-8000-000000000001'),
+  PUBLIC_RATE_LIMIT: Joi.number().integer().positive().default(120),
   JWT_ACCESS_SECRET: Joi.string().min(32).required(),
   JWT_ACCESS_TTL: Joi.string()
     .pattern(/^[1-9]\d*[smhd]$/)
