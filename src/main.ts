@@ -4,10 +4,13 @@ import cookieParser from 'cookie-parser';
 import helmet from 'helmet';
 import { ValidationPipe } from '@nestjs/common';
 import { AppModule } from './app.module.js';
+import { requestIdMiddleware } from './common/middleware/request-id.middleware.js';
 
 async function bootstrap() {
   const app = await NestFactory.create(AppModule);
   const config = app.get(ConfigService);
+  app.use(requestIdMiddleware);
+  app.setGlobalPrefix('api/v1');
   const allowedOrigins = config
     .get<string>('CORS_ORIGINS', '')
     .split(',')

@@ -59,7 +59,7 @@ export class CatalogExceptionFilter implements ExceptionFilter {
 
   private getRequestId(request: Request): string {
     const supplied = request.header('x-request-id');
-    return supplied && /^[A-Za-z0-9_-]{1,100}$/.test(supplied)
+    return supplied && /^[A-Za-z0-9_-]{1,64}$/.test(supplied)
       ? supplied
       : `req_${randomUUID().replaceAll('-', '')}`;
   }

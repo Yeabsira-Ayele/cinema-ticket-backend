@@ -66,7 +66,7 @@ non-browser clients. Cookies use `SameSite=Strict`.
 ### Run the admin/staff frontend
 
 From `cinema-monorepo/frontend/admin-staff`, set
-`NEXT_PUBLIC_API_URL=http://localhost:3000` and run:
+`NEXT_PUBLIC_API_URL=http://localhost:3000/api/v1` and run:
 
 ```sh
 npm install
@@ -74,9 +74,9 @@ npm run dev -- -p 3001
 ```
 
 The backend `CORS_ORIGINS` must include `http://localhost:3001`. The admin app
-uses the backend `/auth/login`, `/auth/me`, `/auth/refresh`, and `/auth/logout`
-routes. OTP, password recovery, invitation acceptance, and sample operational
-screens are not enabled in Sprint 1.
+uses the versioned `/api/v1/auth/login`, `/api/v1/auth/me`,
+`/api/v1/auth/refresh`, and `/api/v1/auth/logout` routes. OTP, password
+recovery, invitation acceptance, and sample operational screens are not enabled.
 
 Run frontend checks from its directory with `npm run lint`,
 `npm run typecheck`, and `npm run build`.

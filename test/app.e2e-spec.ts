@@ -17,11 +17,12 @@ describe('AppController (e2e)', () => {
       .compile();
 
     app = moduleFixture.createNestApplication();
+    app.setGlobalPrefix('api/v1');
     await app.init();
   });
 
   it('protects the root route by default', () => {
-    return request(app.getHttpServer()).get('/').expect(401);
+    return request(app.getHttpServer()).get('/api/v1').expect(401);
   });
 
   afterEach(async () => {

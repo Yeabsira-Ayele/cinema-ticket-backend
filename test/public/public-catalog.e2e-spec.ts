@@ -130,6 +130,7 @@ describe('Public catalog (e2e)', () => {
       imports: [AppModule],
     }).compile();
     app = moduleFixture.createNestApplication();
+    app.setGlobalPrefix('api/v1');
     app.use(cookieParser());
     app.useGlobalPipes(
       new ValidationPipe({
@@ -332,13 +333,13 @@ describe('Public catalog (e2e)', () => {
 
   it('serves cinema contact and active event types without authentication', async () => {
     const cinemaResponse = await request(app.getHttpServer())
-      .get('/public/cinema')
+      .get('/api/v1/public/cinema')
       .expect(200);
     expect(cinemaResponse.body.data.timezone).toBe('Africa/Addis_Ababa');
     expect(cinemaResponse.body.data).not.toHaveProperty('isActive');
 
     const typesResponse = await request(app.getHttpServer())
-      .get('/public/event-types')
+      .get('/api/v1/public/event-types')
       .expect(200);
     expect(typesResponse.body.data).toEqual(
       expect.arrayContaining([expect.objectContaining({ name: 'Movies' })]),
@@ -353,7 +354,7 @@ describe('Public catalog (e2e)', () => {
 
   it('lists only published public events and hides other visibility states', async () => {
     const response = await request(app.getHttpServer())
-      .get('/public/events')
+      .get('/api/v1/public/events')
       .expect(200);
     const ids = (response.body.data as Array<{ id: string }>).map(
       ({ id }) => id,
@@ -369,23 +370,23 @@ describe('Public catalog (e2e)', () => {
       invitationEventId,
     ]) {
       await request(app.getHttpServer())
-        .get(`/public/events/${eventId}`)
+        .get(`/api/v1/public/events/${eventId}`)
         .expect(404);
       await request(app.getHttpServer())
-        .get(`/public/events/${eventId}/shows`)
+        .get(`/api/v1/public/events/${eventId}/shows`)
         .expect(404);
     }
     for (const showId of [draftShowId, unpublishedShowId, privateShowId]) {
       await request(app.getHttpServer())
-        .get(`/public/shows/${showId}`)
+        .get(`/api/v1/public/shows/${showId}`)
         .expect(404);
       await request(app.getHttpServer())
-        .get(`/public/shows/${showId}/seats`)
+        .get(`/api/v1/public/shows/${showId}/seats`)
         .expect(404);
     }
     for (const showId of [pastShowId, cancelledShowId]) {
       await request(app.getHttpServer())
-        .get(`/public/shows/${showId}/seats`)
+        .get(`/api/v1/public/shows/${showId}/seats`)
         .expect(404);
     }
   });
@@ -394,7 +395,7 @@ describe('Public catalog (e2e)', () => {
     const date = cinemaDate(futureDate(5));
     const filtered = await request(app.getHttpServer())
       .get(
-        `/public/events?typeId=${eventTypeId}&q=${encodeURIComponent(names.public)}&from=${date}&to=${date}`,
+        `/api/v1/public/events?typeId=${eventTypeId}&q=${encodeURIComponent(names.public)}&from=${date}&to=${date}`,
       )
       .expect(200);
     expect(filtered.body.data.map((event: { id: string }) => event.id)).toEqual(
@@ -403,7 +404,7 @@ describe('Public catalog (e2e)', () => {
 
     const titleSorted = await request(app.getHttpServer())
       .get(
-        `/public/events?q=${encodeURIComponent(names.sortPrefix)}&sort=title:asc`,
+        `/api/v1/public/events?q=${encodeURIComponent(names.sortPrefix)}&sort=title:asc`,
       )
       .expect(200);
     expect(
@@ -412,7 +413,7 @@ describe('Public catalog (e2e)', () => {
 
     const timeSorted = await request(app.getHttpServer())
       .get(
-        `/public/events?q=${encodeURIComponent(names.sortPrefix)}&sort=nextShowAt:desc`,
+        `/api/v1/public/events?q=${encodeURIComponent(names.sortPrefix)}&sort=nextShowAt:desc`,
       )
       .expect(200);
     expect(
@@ -424,7 +425,7 @@ describe('Public catalog (e2e)', () => {
 
     const page = await request(app.getHttpServer())
       .get(
-        `/public/events?q=${encodeURIComponent(names.sortPrefix)}&page=2&pageSize=1`,
+        `/api/v1/public/events?q=${encodeURIComponent(names.sortPrefix)}&page=2&pageSize=1`,
       )
       .expect(200);
     expect(page.body.data).toHaveLength(1);
@@ -436,23 +437,23 @@ describe('Public catalog (e2e)', () => {
     });
 
     await request(app.getHttpServer())
-      .get('/public/events?sort=createdAt:asc')
+      .get('/api/v1/public/events?sort=createdAt:asc')
       .expect(400);
     await request(app.getHttpServer())
-      .get('/public/events?cinemaId=00000000-0000-4000-8000-000000000099')
+      .get('/api/v1/public/events?cinemaId=00000000-0000-4000-8000-000000000099')
       .expect(400);
   });
 
   it('lists future scheduled shows only and returns public event details', async () => {
     const eventResponse = await request(app.getHttpServer())
-      .get(`/public/events/${publicEventId}`)
+      .get(`/api/v1/public/events/${publicEventId}`)
       .expect(200);
     expect(eventResponse.body.data.durationMinutes).toBe(90);
     expect(eventResponse.body.data.prices[0].price).toBe('350.00');
     expect(eventResponse.body.data).not.toHaveProperty('financialModel');
 
     const showsResponse = await request(app.getHttpServer())
-      .get(`/public/events/${publicEventId}/shows`)
+      .get(`/api/v1/public/events/${publicEventId}/shows`)
       .expect(200);
     expect(
       showsResponse.body.data.map((show: { id: string }) => show.id),
@@ -464,7 +465,7 @@ describe('Public catalog (e2e)', () => {
 
   it('derives seat states and availability from active seats only', async () => {
     const mapResponse = await request(app.getHttpServer())
-      .get(`/public/shows/${publicShowId}/seats`)
+      .get(`/api/v1/public/shows/${publicShowId}/seats`)
       .expect(200);
     expect(mapResponse.headers['cache-control']).toBe('no-store');
     expect(mapResponse.body.data.seats).toHaveLength(4);
@@ -476,7 +477,7 @@ describe('Public catalog (e2e)', () => {
     );
 
     const showResponse = await request(app.getHttpServer())
-      .get(`/public/shows/${publicShowId}`)
+      .get(`/api/v1/public/shows/${publicShowId}`)
       .expect(200);
     expect(showResponse.body.data.availability).toEqual({
       available: 2,
@@ -519,10 +520,10 @@ describe('Public catalog (e2e)', () => {
     };
     const responses = await Promise.all([
       request(app.getHttpServer())
-        .post(`/public/shows/${show.id}/reservations`)
+        .post(`/api/v1/public/shows/${show.id}/reservations`)
         .send(body),
       request(app.getHttpServer())
-        .post(`/public/shows/${show.id}/reservations`)
+        .post(`/api/v1/public/shows/${show.id}/reservations`)
         .send(body),
     ]);
 
@@ -599,7 +600,7 @@ describe('Public catalog (e2e)', () => {
     });
 
     const response = await request(app.getHttpServer())
-      .post(`/public/shows/${show.id}/reservations`)
+      .post(`/api/v1/public/shows/${show.id}/reservations`)
       .send({
         seatIds: [seatIds[0]!],
         contact: {
@@ -614,13 +615,13 @@ describe('Public catalog (e2e)', () => {
   });
 
   it('keeps admin routes protected and returns an error envelope when rate limited', async () => {
-    await request(app.getHttpServer()).get('/admin/events').expect(401);
+    await request(app.getHttpServer()).get('/api/v1/admin/events').expect(401);
 
     const statuses: number[] = [];
     let rateLimitedResponse:
       { body: { error?: { code?: string } }; status: number } | undefined;
     for (let index = 0; index < 121; index += 1) {
-      const response = await request(app.getHttpServer()).get('/public/cinema');
+      const response = await request(app.getHttpServer()).get('/api/v1/public/cinema');
       statuses.push(response.status);
       if (response.status === 429) rateLimitedResponse = response;
     }

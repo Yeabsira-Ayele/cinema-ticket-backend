@@ -14,14 +14,17 @@ describe('Back-office catalog (e2e)', () => {
   let cinemaId: string;
   let foreignCinemaId: string;
   let adminId: string;
+  let ownerId: string;
   let staffId: string;
   let foreignAdminId: string;
   let adminToken: string;
+  let ownerToken: string;
   let staffToken: string;
   let foreignToken: string;
   let eventTypeId: string;
   let standardCategoryId: string;
   let vipCategoryId: string;
+  let foreignCategoryId: string;
   let fixtureEventId: string;
 
   const suffix = randomUUID();
@@ -57,7 +60,7 @@ describe('Back-office catalog (e2e)', () => {
 
   async function createAuditorium(name: string, capacity = 2) {
     const response = await request(app.getHttpServer())
-      .post('/admin/auditoriums')
+      .post('/api/v1/admin/auditoriums')
       .set('Authorization', `Bearer ${adminToken}`)
       .send({
         name: `${name}-${suffix}`,
@@ -76,7 +79,7 @@ describe('Back-office catalog (e2e)', () => {
       layoutY: 0,
     }));
     await request(app.getHttpServer())
-      .put(`/admin/auditoriums/${auditorium.id}/seats`)
+      .put(`/api/v1/admin/auditoriums/${auditorium.id}/seats`)
       .set('Authorization', `Bearer ${adminToken}`)
       .send({ seats })
       .expect(200);
@@ -85,7 +88,7 @@ describe('Back-office catalog (e2e)', () => {
 
   async function createEvent(title: string, prices = true) {
     const response = await request(app.getHttpServer())
-      .post('/admin/events')
+      .post('/api/v1/admin/events')
       .set('Authorization', `Bearer ${adminToken}`)
       .send({
         eventTypeId,
@@ -109,7 +112,7 @@ describe('Back-office catalog (e2e)', () => {
     buffers: { setupMinutes?: number; cleanupMinutes?: number } = {},
   ) {
     const response = await request(app.getHttpServer())
-      .post('/admin/shows')
+      .post('/api/v1/admin/shows')
       .set('Authorization', `Bearer ${adminToken}`)
       .send({
         eventId,
@@ -127,6 +130,7 @@ describe('Back-office catalog (e2e)', () => {
       imports: [AppModule],
     }).compile();
     app = moduleFixture.createNestApplication();
+    app.setGlobalPrefix('api/v1');
     app.use(cookieParser());
     app.useGlobalPipes(
       new ValidationPipe({
@@ -150,6 +154,9 @@ describe('Back-office catalog (e2e)', () => {
     const admin = await createUser(cinemaId, AdminRole.ADMIN, 'catalog-admin');
     adminId = admin.user.id;
     adminToken = admin.token;
+    const owner = await createUser(cinemaId, AdminRole.OWNER, 'catalog-owner');
+    ownerId = owner.user.id;
+    ownerToken = owner.token;
     const staff = await createUser(cinemaId, AdminRole.STAFF, 'catalog-staff');
     staffId = staff.user.id;
     staffToken = staff.token;
@@ -173,6 +180,10 @@ describe('Back-office catalog (e2e)', () => {
       data: { cinemaId, code: 'vip', name: 'VIP' },
     });
     vipCategoryId = vip.id;
+    const foreignCategory = await prisma.seatCategory.create({
+      data: { cinemaId: foreignCinemaId, code: 'standard', name: 'Standard' },
+    });
+    foreignCategoryId = foreignCategory.id;
 
     const fixtureEvent = await createEvent('fixture');
     fixtureEventId = fixtureEvent.id;
@@ -201,20 +212,32 @@ describe('Back-office catalog (e2e)', () => {
           where: { eventId: { in: eventIds } },
         });
         await tx.event.deleteMany({ where: { cinemaId } });
-        await tx.seat.deleteMany({
-          where: { auditorium: { cinemaId } },
+        await tx.auditoriumClosure.deleteMany({
+          where: {
+            auditorium: { cinemaId: { in: [cinemaId, foreignCinemaId] } },
+          },
         });
-        await tx.auditorium.deleteMany({ where: { cinemaId } });
+        await tx.seat.deleteMany({
+          where: { auditorium: { cinemaId: { in: [cinemaId, foreignCinemaId] } } },
+        });
+        await tx.auditorium.deleteMany({
+          where: { cinemaId: { in: [cinemaId, foreignCinemaId] } },
+        });
         await tx.eventType.deleteMany({ where: { cinemaId } });
         await tx.seatCategory.deleteMany({ where: { cinemaId } });
+        await tx.seatCategory.deleteMany({ where: { cinemaId: foreignCinemaId } });
         await tx.adminAuditLog.deleteMany({
           where: { cinemaId: { in: [cinemaId, foreignCinemaId] } },
         });
         await tx.adminSession.deleteMany({
-          where: { adminId: { in: [adminId, staffId, foreignAdminId] } },
+          where: {
+            adminId: { in: [adminId, ownerId, staffId, foreignAdminId] },
+          },
         });
         await tx.adminUser.deleteMany({
-          where: { id: { in: [adminId, staffId, foreignAdminId] } },
+          where: {
+            id: { in: [adminId, ownerId, staffId, foreignAdminId] },
+          },
         });
         await tx.cinema.deleteMany({
           where: { id: { in: [cinemaId, foreignCinemaId] } },
@@ -227,7 +250,7 @@ describe('Back-office catalog (e2e)', () => {
   it('creates an auditorium, seats, event and show with matching inventory', async () => {
     const auditorium = await createAuditorium('demo-auditorium');
     const eventResponse = await request(app.getHttpServer())
-      .post('/admin/events')
+      .post('/api/v1/admin/events')
       .set('Authorization', `Bearer ${adminToken}`)
       .send({
         eventTypeId,
@@ -237,7 +260,7 @@ describe('Back-office catalog (e2e)', () => {
       .expect(201);
     const eventId = eventResponse.body.data.id as string;
     await request(app.getHttpServer())
-      .put(`/admin/events/${eventId}/prices`)
+      .put(`/api/v1/admin/events/${eventId}/prices`)
       .set('Authorization', `Bearer ${adminToken}`)
       .send({
         prices: [
@@ -247,7 +270,7 @@ describe('Back-office catalog (e2e)', () => {
       })
       .expect(200);
     await request(app.getHttpServer())
-      .post(`/admin/events/${eventId}/publish`)
+      .post(`/api/v1/admin/events/${eventId}/publish`)
       .set('Authorization', `Bearer ${adminToken}`)
       .send({})
       .expect(200);
@@ -358,7 +381,7 @@ describe('Back-office catalog (e2e)', () => {
   it('returns 422 when an event without a price is published', async () => {
     const event = await createEvent('without-price', false);
     const response = await request(app.getHttpServer())
-      .post(`/admin/events/${event.id}/publish`)
+      .post(`/api/v1/admin/events/${event.id}/publish`)
       .set('Authorization', `Bearer ${adminToken}`)
       .send({})
       .expect(422);
@@ -380,7 +403,7 @@ describe('Back-office catalog (e2e)', () => {
       return response;
     });
     await request(app.getHttpServer())
-      .patch(`/admin/shows/${show.body.data.id}`)
+      .patch(`/api/v1/admin/shows/${show.body.data.id}`)
       .set('Authorization', `Bearer ${adminToken}`)
       .send({
         startsAt: new Date(startsAt.getTime() + 60_000).toISOString(),
@@ -392,7 +415,7 @@ describe('Back-office catalog (e2e)', () => {
   it('rejects shows in an inactive auditorium', async () => {
     const auditorium = await createAuditorium('inactive-auditorium');
     await request(app.getHttpServer())
-      .patch(`/admin/auditoriums/${auditorium.id}`)
+      .patch(`/api/v1/admin/auditoriums/${auditorium.id}`)
       .set('Authorization', `Bearer ${adminToken}`)
       .send({ isActive: false })
       .expect(200);
@@ -409,16 +432,186 @@ describe('Back-office catalog (e2e)', () => {
 
   it('rejects case-insensitive duplicate event type names', async () => {
     const response = await request(app.getHttpServer())
-      .post('/admin/event-types')
+      .post('/api/v1/admin/event-types')
       .set('Authorization', `Bearer ${adminToken}`)
       .send({ name: 'mOVIES' })
       .expect(409);
     expect(response.body.error.code).toBe('CONFLICT');
   });
 
+  it('allows OWNER and rejects unauthenticated setup requests', async () => {
+    await request(app.getHttpServer())
+      .get('/api/v1/admin/event-types')
+      .expect(401);
+    await request(app.getHttpServer())
+      .post('/api/v1/admin/auditoriums/00000000-0000-4000-8000-000000000001/closures')
+      .send({})
+      .expect(401);
+    await request(app.getHttpServer())
+      .get('/api/v1/admin/event-types')
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .expect(200);
+  });
+
+  it('rejects duplicate seat category codes and names', async () => {
+    await request(app.getHttpServer())
+      .post('/api/v1/admin/seat-categories')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ code: 'STANDARD', name: `Second standard ${suffix}` })
+      .expect(409);
+    await request(app.getHttpServer())
+      .post('/api/v1/admin/seat-categories')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ code: `second-${suffix}`, name: 'standard' })
+      .expect(409);
+  });
+
+  it('saves seat replacements atomically and deactivates omitted seats', async () => {
+    const auditorium = await createAuditorium('seat-replacement');
+    const failed = await request(app.getHttpServer())
+      .put(`/api/v1/admin/auditoriums/${auditorium.id}/seats`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        seats: [
+          {
+            rowLabel: 'A',
+            seatNumber: 1,
+            seatCategoryId: vipCategoryId,
+          },
+          {
+            rowLabel: 'A',
+            seatNumber: 2,
+            seatCategoryId: foreignCategoryId,
+          },
+        ],
+      })
+      .expect(404);
+    expect(failed.body.error.code).toBe('NOT_FOUND');
+
+    await request(app.getHttpServer())
+      .put(`/api/v1/admin/auditoriums/${auditorium.id}/seats`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        seats: [
+          {
+            rowLabel: 'A',
+            seatNumber: 1,
+            seatCategoryId: standardCategoryId,
+          },
+          {
+            rowLabel: 'A',
+            seatNumber: 1,
+            seatCategoryId: vipCategoryId,
+          },
+        ],
+      })
+      .expect(400);
+
+    const unchanged = await request(app.getHttpServer())
+      .get(`/api/v1/admin/auditoriums/${auditorium.id}/seats`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(200);
+    expect(unchanged.body.data).toHaveLength(2);
+    expect(
+      unchanged.body.data.every(
+        (seat: { seatCategoryId: string; isActive: boolean }) =>
+          seat.seatCategoryId === standardCategoryId && seat.isActive,
+      ),
+    ).toBe(true);
+
+    await request(app.getHttpServer())
+      .put(`/api/v1/admin/auditoriums/${auditorium.id}/seats`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        seats: [
+          {
+            rowLabel: 'A',
+            seatNumber: 1,
+            seatCategoryId: vipCategoryId,
+            layoutX: 10,
+            layoutY: 0,
+          },
+        ],
+      })
+      .expect(200);
+
+    const saved = await request(app.getHttpServer())
+      .get(`/api/v1/admin/auditoriums/${auditorium.id}/seats`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(200);
+    expect(saved.body.data).toHaveLength(2);
+    expect(saved.body.data.find((seat: { seatNumber: number }) => seat.seatNumber === 2).isActive).toBe(false);
+    const detail = await request(app.getHttpServer())
+      .get(`/api/v1/admin/auditoriums/${auditorium.id}`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(200);
+    expect(detail.body.data.capacity).toBe(1);
+    expect(detail.body.data.activeSeatCount).toBe(1);
+  });
+
+  it('creates, lists and ends an active auditorium closure early', async () => {
+    const auditorium = await createAuditorium('closure-auditorium');
+    const startsAt = new Date(Date.now() - 60_000);
+    const endsAt = new Date(Date.now() + 60 * 60_000);
+    const created = await request(app.getHttpServer())
+      .post(`/api/v1/admin/auditoriums/${auditorium.id}/closures`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        reason: 'Maintenance',
+        startsAt: startsAt.toISOString(),
+        endsAt: endsAt.toISOString(),
+      })
+      .expect(201);
+    const closureId = created.body.data.id as string;
+    expect(created.body.data.reason).toBe('Maintenance');
+
+    const listed = await request(app.getHttpServer())
+      .get(`/api/v1/admin/auditoriums/${auditorium.id}/closures?page=1&pageSize=10`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(200);
+    expect(listed.body.data.map((closure: { id: string }) => closure.id)).toContain(closureId);
+    expect(listed.body.meta).toMatchObject({ page: 1, pageSize: 10, total: 1 });
+
+    const ended = await request(app.getHttpServer())
+      .patch(`/api/v1/admin/auditorium-closures/${closureId}`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({})
+      .expect(200);
+    expect(ended.body.data.endedEarlyAt).toBeTruthy();
+
+    await request(app.getHttpServer())
+      .patch(`/api/v1/admin/auditorium-closures/${closureId}`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({})
+      .expect(422);
+  });
+
+  it('rejects invalid closure times and prevents cross-cinema closure reads', async () => {
+    const auditorium = await createAuditorium('invalid-closure');
+    const instant = new Date().toISOString();
+    const invalid = await request(app.getHttpServer())
+      .post(`/api/v1/admin/auditoriums/${auditorium.id}/closures`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ reason: 'Invalid', startsAt: instant, endsAt: instant })
+      .expect(400);
+    expect(invalid.body.error.code).toBe('VALIDATION_ERROR');
+
+    const foreignAuditorium = await prisma.auditorium.create({
+      data: {
+        cinemaId: foreignCinemaId,
+        name: `foreign-closure-${suffix}`,
+        capacity: 1,
+      },
+    });
+    await request(app.getHttpServer())
+      .get(`/api/v1/admin/auditoriums/${foreignAuditorium.id}/closures`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(404);
+  });
+
   it('rejects sort fields outside each endpoint allow-list', async () => {
     const response = await request(app.getHttpServer())
-      .get('/admin/shows?sort=eventId:asc')
+      .get('/api/v1/admin/shows?sort=eventId:asc')
       .set('Authorization', `Bearer ${adminToken}`)
       .expect(400);
     expect(response.body.error.code).toBe('VALIDATION_ERROR');
@@ -426,11 +619,11 @@ describe('Back-office catalog (e2e)', () => {
 
   it('hides another cinema catalog and prevents changes by its users', async () => {
     await request(app.getHttpServer())
-      .get(`/admin/events/${fixtureEventId}`)
+      .get(`/api/v1/admin/events/${fixtureEventId}`)
       .set('Authorization', `Bearer ${foreignToken}`)
       .expect(404);
     await request(app.getHttpServer())
-      .patch(`/admin/events/${fixtureEventId}`)
+      .patch(`/api/v1/admin/events/${fixtureEventId}`)
       .set('Authorization', `Bearer ${foreignToken}`)
       .send({ title: 'stolen update' })
       .expect(404);
@@ -442,30 +635,33 @@ describe('Back-office catalog (e2e)', () => {
       method: 'get' | 'post' | 'patch' | 'put';
       path: string;
     }> = [
-      { method: 'get', path: '/admin/event-types' },
-      { method: 'post', path: '/admin/event-types' },
-      { method: 'patch', path: `/admin/event-types/${id}` },
-      { method: 'get', path: '/admin/seat-categories' },
-      { method: 'post', path: '/admin/seat-categories' },
-      { method: 'patch', path: `/admin/seat-categories/${id}` },
-      { method: 'get', path: '/admin/auditoriums' },
-      { method: 'post', path: '/admin/auditoriums' },
-      { method: 'get', path: `/admin/auditoriums/${id}` },
-      { method: 'patch', path: `/admin/auditoriums/${id}` },
-      { method: 'get', path: `/admin/auditoriums/${id}/seats` },
-      { method: 'put', path: `/admin/auditoriums/${id}/seats` },
-      { method: 'get', path: '/admin/events' },
-      { method: 'post', path: '/admin/events' },
-      { method: 'get', path: `/admin/events/${id}` },
-      { method: 'patch', path: `/admin/events/${id}` },
-      { method: 'put', path: `/admin/events/${id}/prices` },
-      { method: 'post', path: `/admin/events/${id}/publish` },
-      { method: 'post', path: `/admin/events/${id}/unpublish` },
-      { method: 'get', path: '/admin/shows' },
-      { method: 'post', path: '/admin/shows' },
-      { method: 'get', path: `/admin/shows/${id}` },
-      { method: 'patch', path: `/admin/shows/${id}` },
-      { method: 'put', path: `/admin/shows/${id}/prices` },
+      { method: 'get', path: '/api/v1/admin/event-types' },
+      { method: 'post', path: '/api/v1/admin/event-types' },
+      { method: 'patch', path: `/api/v1/admin/event-types/${id}` },
+      { method: 'get', path: '/api/v1/admin/seat-categories' },
+      { method: 'post', path: '/api/v1/admin/seat-categories' },
+      { method: 'patch', path: `/api/v1/admin/seat-categories/${id}` },
+      { method: 'get', path: '/api/v1/admin/auditoriums' },
+      { method: 'post', path: '/api/v1/admin/auditoriums' },
+      { method: 'get', path: `/api/v1/admin/auditoriums/${id}` },
+      { method: 'patch', path: `/api/v1/admin/auditoriums/${id}` },
+      { method: 'get', path: `/api/v1/admin/auditoriums/${id}/seats` },
+      { method: 'put', path: `/api/v1/admin/auditoriums/${id}/seats` },
+      { method: 'get', path: `/api/v1/admin/auditoriums/${id}/closures` },
+      { method: 'post', path: `/api/v1/admin/auditoriums/${id}/closures` },
+      { method: 'patch', path: `/api/v1/admin/auditorium-closures/${id}` },
+      { method: 'get', path: '/api/v1/admin/events' },
+      { method: 'post', path: '/api/v1/admin/events' },
+      { method: 'get', path: `/api/v1/admin/events/${id}` },
+      { method: 'patch', path: `/api/v1/admin/events/${id}` },
+      { method: 'put', path: `/api/v1/admin/events/${id}/prices` },
+      { method: 'post', path: `/api/v1/admin/events/${id}/publish` },
+      { method: 'post', path: `/api/v1/admin/events/${id}/unpublish` },
+      { method: 'get', path: '/api/v1/admin/shows' },
+      { method: 'post', path: '/api/v1/admin/shows' },
+      { method: 'get', path: `/api/v1/admin/shows/${id}` },
+      { method: 'patch', path: `/api/v1/admin/shows/${id}` },
+      { method: 'put', path: `/api/v1/admin/shows/${id}/prices` },
     ];
 
     for (const route of routes) {
