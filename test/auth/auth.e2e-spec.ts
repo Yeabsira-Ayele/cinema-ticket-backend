@@ -8,6 +8,7 @@ import cookieParser from 'cookie-parser';
 import request from 'supertest';
 import { randomUUID } from 'node:crypto';
 import { AppModule } from '../../src/app.module.js';
+import { requestIdMiddleware } from '../../src/common/middleware/request-id.middleware.js';
 import { PrismaService } from '../../src/prisma/prisma.service.js';
 
 const adminId = '20fd57dd-bc7e-44a5-babc-5af85139d321';
@@ -253,6 +254,8 @@ describe('Admin authentication (e2e)', () => {
       .compile();
 
     app = moduleFixture.createNestApplication();
+    app.use(requestIdMiddleware);
+    app.setGlobalPrefix('api/v1');
     app.use(cookieParser());
     app.useGlobalPipes(
       new ValidationPipe({
@@ -269,7 +272,18 @@ describe('Admin authentication (e2e)', () => {
   });
 
   it('returns 401 for an unauthenticated protected request', async () => {
-    await request(app.getHttpServer()).get('/auth/me').expect(401);
+    const response = await request(app.getHttpServer())
+      .get('/api/v1/auth/me')
+      .set('X-Request-Id', 'auth-check')
+      .expect(401);
+    expect(response.headers['x-request-id']).toBe('auth-check');
+  });
+
+  it('generates a request ID when the client does not supply one', async () => {
+    const response = await request(app.getHttpServer())
+      .get('/api/v1/auth/me')
+      .expect(401);
+    expect(response.headers['x-request-id']).toMatch(/^req_[a-f0-9]{32}$/);
   });
 
   it('returns 403 when STAFF accesses an ADMIN-only route', async () => {
@@ -282,16 +296,18 @@ describe('Admin authentication (e2e)', () => {
     });
 
     await request(app.getHttpServer())
-      .get('/admin-users')
+      .get('/api/v1/admin-users')
       .set('Authorization', `Bearer ${token}`)
       .expect(403);
   });
 
   it('invalidates the refresh token on logout', async () => {
     const login = await request(app.getHttpServer())
-      .post('/auth/login')
+      .post('/api/v1/auth/login')
+      .set('X-Request-Id', 'login-check')
       .send({ identifier: 'admin@example.com', password: adminPassword })
       .expect(201);
+    expect(login.headers['x-request-id']).toBe('login-check');
     const cookies = login.headers['set-cookie'] as string[];
     const accessCookie = cookies.find((cookie) =>
       cookie.startsWith('accessToken='),
@@ -314,12 +330,12 @@ describe('Admin authentication (e2e)', () => {
     expect(refreshCookie).toContain('Path=/;');
 
     await request(app.getHttpServer())
-      .post('/auth/logout')
+      .post('/api/v1/auth/logout')
       .set('Authorization', `Bearer ${accessToken}`)
       .expect(201);
 
     await request(app.getHttpServer())
-      .post('/auth/refresh')
+      .post('/api/v1/auth/refresh')
       .set('Cookie', `refreshToken=${refreshToken}`)
       .expect(401);
   });
@@ -335,14 +351,14 @@ describe('Admin authentication (e2e)', () => {
     admin.isActive = false;
 
     await request(app.getHttpServer())
-      .get('/auth/me')
+      .get('/api/v1/auth/me')
       .set('Authorization', `Bearer ${token}`)
       .expect(401);
   });
 
   it('authenticates an OWNER and reports the server role', async () => {
     const login = await request(app.getHttpServer())
-      .post('/auth/login')
+      .post('/api/v1/auth/login')
       .send({ identifier: 'owner@example.com', password: adminPassword })
       .expect(201);
     const accessCookie = (login.headers['set-cookie'] as string[]).find(
@@ -350,7 +366,7 @@ describe('Admin authentication (e2e)', () => {
     );
 
     const response = await request(app.getHttpServer())
-      .get('/auth/me')
+      .get('/api/v1/auth/me')
       .set('Cookie', accessCookie?.split(';')[0] ?? '')
       .expect(200);
     expect(response.body).toMatchObject({
@@ -361,7 +377,7 @@ describe('Admin authentication (e2e)', () => {
 
   it('rejects a cookie-authenticated state change from an untrusted origin', async () => {
     await request(app.getHttpServer())
-      .post('/auth/refresh')
+      .post('/api/v1/auth/refresh')
       .set('Cookie', 'refreshToken=present')
       .set('Origin', 'https://untrusted.example')
       .expect(403);
@@ -378,7 +394,7 @@ describe('Admin authentication (e2e)', () => {
     });
 
     await request(app.getHttpServer())
-      .get('/auth/me')
+      .get('/api/v1/auth/me')
       .set('Authorization', `Bearer ${token}`)
       .expect(401);
     expect(session.revokedAt).toBeInstanceOf(Date);
@@ -396,7 +412,7 @@ describe('Admin authentication (e2e)', () => {
     });
 
     await request(app.getHttpServer())
-      .get('/auth/me')
+      .get('/api/v1/auth/me')
       .set('Authorization', `Bearer ${token}`)
       .expect(200);
     expect(session.lastActivityAt.getTime()).toBeGreaterThan(

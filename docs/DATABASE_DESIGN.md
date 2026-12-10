@@ -250,7 +250,7 @@ Checks: `role = 'owner' OR cinema_id IS NOT NULL`. MFA is **derived from role** 
 
 **`event_types`** (FR-EVT-11): `cinema_id`, `name` (unique per cinema, case-insensitive), `is_active`. Seeded: Movies, Series, Festivals, Premieres, Special Events, Special Screenings.
 
-**`seat_categories`**: `cinema_id`, `code`, `name`; unique (`cinema_id`, `code`). Data-driven so pricing tiers can change.
+**`seat_categories`**: `cinema_id`, `code`, `name`; case-insensitive unique (`cinema_id`, `code`) and (`cinema_id`, `name`). Data-driven so pricing tiers can change.
 
 **`file_objects`** - metadata only; binaries live in private object storage
 
