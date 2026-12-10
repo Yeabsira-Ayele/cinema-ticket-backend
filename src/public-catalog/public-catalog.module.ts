@@ -4,10 +4,12 @@ import { ThrottlerModule } from '@nestjs/throttler';
 import { PrismaModule } from '../prisma/prisma.module.js';
 import { PublicCatalogController } from './public-catalog.controller.js';
 import { PublicCatalogService } from './public-catalog.service.js';
+import { FilesModule } from '../files/files.module.js';
 
 @Module({
   imports: [
     PrismaModule,
+    FilesModule,
     ThrottlerModule.forRootAsync({
       inject: [ConfigService],
       useFactory: (config: ConfigService) => [

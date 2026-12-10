@@ -17,6 +17,7 @@ import { Role } from '../common/constants/role.enum.js';
 import { Roles } from '../common/decorators/roles.decorator.js';
 import { paginated, success } from '../common/catalog/catalog-response.js';
 import { EmptyBodyDto } from '../common/dto/empty-body.dto.js';
+import { CatalogListQueryDto } from '../common/dto/catalog-list-query.dto.js';
 import { AuditoriumClosuresService } from './auditorium-closures.service.js';
 import {
   AuditoriumClosureListQueryDto,
@@ -40,6 +41,18 @@ export class AuditoriumClosuresController {
     const result = await this.auditoriumClosuresService.list(
       admin.cinemaId,
       auditoriumId,
+      query,
+    );
+    return paginated(result.items, query.page, query.pageSize, result.total);
+  }
+
+  @Get('closure-conflicts')
+  async listConflicts(
+    @CurrentAdmin() admin: AuthenticatedAdmin,
+    @Query() query: CatalogListQueryDto,
+  ) {
+    const result = await this.auditoriumClosuresService.listConflicts(
+      admin.cinemaId,
       query,
     );
     return paginated(result.items, query.page, query.pageSize, result.total);

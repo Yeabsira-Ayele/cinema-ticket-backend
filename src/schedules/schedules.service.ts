@@ -136,7 +136,14 @@ export class SchedulesService {
             include: {
               seats: {
                 where: { isActive: true },
-                select: { id: true },
+                select: {
+                  id: true,
+                  rowLabel: true,
+                  seatNumber: true,
+                  seatCategoryId: true,
+                  layoutX: true,
+                  layoutY: true,
+                },
               },
             },
           }),
@@ -177,6 +184,9 @@ export class SchedulesService {
                 })),
               )
             : this.toPriceSnapshots(dto.prices);
+        const requiredSeatCategoryIds = [
+          ...new Set(auditorium.seats.map(({ seatCategoryId }) => seatCategoryId)),
+        ];
         const priceCategoryIds = [
           ...new Set(prices.map(({ seatCategoryId }) => seatCategoryId)),
         ];
@@ -193,6 +203,10 @@ export class SchedulesService {
             notFound('Seat category');
           }
         }
+        this.assertRequiredSeatCategoryPrices(
+          requiredSeatCategoryIds,
+          prices,
+        );
         const occupiedFrom = new Date(
           startsAt.getTime() - buffers.setupMinutes * 60_000,
         );
@@ -204,6 +218,22 @@ export class SchedulesService {
           occupiedFrom,
           occupiedTo,
         };
+        const closureOverlaps = await tx.$queryRaw<{ isClosed: boolean }[]>(
+          Prisma.sql`
+            SELECT EXISTS (
+              SELECT 1
+              FROM auditorium_closures closure
+              WHERE closure.auditorium_id = ${auditorium.id}::uuid
+                AND closure.starts_at < ${endsAt}
+                AND COALESCE(closure.ended_early_at, closure.ends_at) > ${startsAt}
+            ) AS "isClosed"
+          `,
+        );
+        if (closureOverlaps[0]?.isClosed) {
+          businessRuleError('The show overlaps an auditorium closure.', [
+            { field: 'auditoriumId', issue: 'auditorium_closed' },
+          ]);
+        }
 
         const show = await tx.show.create({
           data: {
@@ -230,9 +260,14 @@ export class SchedulesService {
           });
         }
         await tx.showSeat.createMany({
-          data: auditorium.seats.map(({ id: seatId }) => ({
+          data: auditorium.seats.map((seat) => ({
             showId: show.id,
-            seatId,
+            seatId: seat.id,
+            rowLabel: seat.rowLabel,
+            seatNumber: seat.seatNumber,
+            seatCategoryId: seat.seatCategoryId,
+            layoutX: seat.layoutX,
+            layoutY: seat.layoutY,
           })),
         });
         return show.id;
@@ -344,6 +379,14 @@ export class SchedulesService {
     if (!show) notFound('Show');
     const snapshots = this.toPriceSnapshots(prices);
     await this.assertPriceCategories(cinemaId, snapshots);
+    const showSeats = await this.prisma.showSeat.findMany({
+      where: { showId },
+      select: { seatCategoryId: true },
+    });
+    this.assertRequiredSeatCategoryPrices(
+      [...new Set(showSeats.map(({ seatCategoryId }) => seatCategoryId))],
+      snapshots,
+    );
     await this.prisma.$transaction(async (tx) => {
       await tx.showPrice.updateMany({
         where: { showId, isActive: true },
@@ -389,6 +432,30 @@ export class SchedulesService {
       where: { cinemaId, id: { in: ids } },
     });
     if (count !== new Set(ids).size) notFound('Seat category');
+  }
+
+  private assertRequiredSeatCategoryPrices(
+    requiredSeatCategoryIds: string[],
+    prices: PriceSnapshot[],
+  ) {
+    const pricedCategoryIds = new Set(
+      prices.map(({ seatCategoryId }) => seatCategoryId),
+    );
+    const missingCategoryIds = requiredSeatCategoryIds.filter(
+      (id) => !pricedCategoryIds.has(id),
+    );
+    if (missingCategoryIds.length) {
+      validationError(
+        'Every seat category used by the show must have a price.',
+        [
+          {
+            field: 'prices',
+            issue: 'missing_seat_category_prices',
+            seatCategoryIds: missingCategoryIds,
+          },
+        ],
+      );
+    }
   }
 
   private toPriceSnapshots(prices: PriceInputDto[]): PriceSnapshot[] {

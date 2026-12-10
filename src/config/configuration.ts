@@ -23,6 +23,17 @@ export const configurationValidationSchema = Joi.object({
   LOGIN_MAX_ATTEMPTS: Joi.number().integer().positive().default(5),
   LOCKOUT_MINUTES: Joi.number().integer().positive().default(15),
   CORS_ORIGINS: Joi.string().allow('').default(''),
+  FILE_STORAGE_DRIVER: Joi.string().valid('local', 's3').optional(),
+  FILE_STORAGE_LOCAL_DIR: Joi.string().default('var/files'),
+  S3_BUCKET: Joi.string().optional(),
+  S3_REGION: Joi.string().default('us-east-1'),
+  S3_ENDPOINT: Joi.string().uri().optional(),
+  S3_ACCESS_KEY_ID: Joi.string().optional(),
+  S3_SECRET_ACCESS_KEY: Joi.string().optional(),
+  S3_FORCE_PATH_STYLE: Joi.boolean()
+    .truthy('true')
+    .falsy('false')
+    .default(false),
   SEED_ADMIN_EMAIL: Joi.string().email().lowercase().empty('').optional(),
   SEED_ADMIN_PASSWORD: Joi.string().min(12).empty('').optional(),
   SEED_OWNER_EMAIL: Joi.string().email().lowercase().empty('').optional(),

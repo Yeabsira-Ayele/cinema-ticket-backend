@@ -20,6 +20,7 @@ describe('Public catalog (e2e)', () => {
   let prisma: PrismaService;
   let eventTypeId: string;
   let seatCategoryId: string;
+  let vipCategoryId: string;
   let adminId: string;
   let auditoriumId: string;
   let publicEventId: string;
@@ -161,6 +162,11 @@ describe('Public catalog (e2e)', () => {
       select: { id: true },
     });
     seatCategoryId = category.id;
+    const vipCategory = await prisma.seatCategory.findFirstOrThrow({
+      where: { cinemaId, code: 'vip' },
+      select: { id: true },
+    });
+    vipCategoryId = vipCategory.id;
 
     const admin = await prisma.adminUser.create({
       data: {
@@ -250,12 +256,22 @@ describe('Public catalog (e2e)', () => {
         id: randomUUID(),
         showId: publicShow.id,
         seatId: eventSeatIds[0]!,
+        rowLabel: 'A',
+        seatNumber: 1,
+        seatCategoryId,
+        layoutX: 0,
+        layoutY: 10,
         state: SeatState.available,
       },
       {
         id: randomUUID(),
         showId: publicShow.id,
         seatId: eventSeatIds[1]!,
+        rowLabel: 'A',
+        seatNumber: 2,
+        seatCategoryId,
+        layoutX: 40,
+        layoutY: 10,
         state: SeatState.held,
         holdExpiresAt: new Date(now + 60_000),
       },
@@ -263,6 +279,11 @@ describe('Public catalog (e2e)', () => {
         id: randomUUID(),
         showId: publicShow.id,
         seatId: eventSeatIds[2]!,
+        rowLabel: 'A',
+        seatNumber: 3,
+        seatCategoryId,
+        layoutX: 80,
+        layoutY: 10,
         state: SeatState.held,
         holdExpiresAt: new Date(now - 60_000),
       },
@@ -270,14 +291,13 @@ describe('Public catalog (e2e)', () => {
         id: randomUUID(),
         showId: publicShow.id,
         seatId: eventSeatIds[3]!,
+        rowLabel: 'A',
+        seatNumber: 4,
+        seatCategoryId,
+        layoutX: 120,
+        layoutY: 10,
         state: SeatState.booked,
         reservationId: bookedReservationId,
-      },
-      {
-        id: randomUUID(),
-        showId: publicShow.id,
-        seatId: seatIds[4]!,
-        state: SeatState.available,
       },
     ];
     reservationIds.push(bookedReservationId);
@@ -300,7 +320,7 @@ describe('Public catalog (e2e)', () => {
     const createdInventory = await prisma.showSeat.createMany({
       data: inventory,
     });
-    expect(createdInventory.count).toBe(5);
+    expect(createdInventory.count).toBe(4);
   });
 
   afterAll(async () => {
@@ -463,7 +483,7 @@ describe('Public catalog (e2e)', () => {
     );
   });
 
-  it('derives seat states and availability from active seats only', async () => {
+  it('keeps show seat snapshots unchanged after the auditorium layout changes', async () => {
     const mapResponse = await request(app.getHttpServer())
       .get(`/api/v1/public/shows/${publicShowId}/seats`)
       .expect(200);
@@ -475,6 +495,47 @@ describe('Public catalog (e2e)', () => {
     expect(JSON.stringify(mapResponse.body)).not.toMatch(
       /reservationId|holdExpiresAt|holder|setupMinutes|cleanupMinutes|occupiedFrom|occupiedTo/i,
     );
+    const snapshotSeat = mapResponse.body.data.seats[0];
+    expect(snapshotSeat).toMatchObject({
+      rowLabel: 'A',
+      seatNumber: 1,
+      categoryCode: 'standard',
+      layoutX: 0,
+      layoutY: 10,
+    });
+
+    await prisma.seat.update({
+      where: { id: seatIds[0] },
+      data: {
+        rowLabel: 'Z',
+        seatNumber: 99,
+        seatCategoryId: vipCategoryId,
+        layoutX: 999,
+        layoutY: 999,
+        isActive: false,
+      },
+    });
+    const reloadedMap = await request(app.getHttpServer())
+      .get(`/api/v1/public/shows/${publicShowId}/seats`)
+      .expect(200);
+    expect(reloadedMap.body.data.seats[0]).toMatchObject({
+      rowLabel: 'A',
+      seatNumber: 1,
+      categoryCode: 'standard',
+      layoutX: 0,
+      layoutY: 10,
+    });
+    await prisma.seat.update({
+      where: { id: seatIds[0] },
+      data: {
+        rowLabel: 'A',
+        seatNumber: 1,
+        seatCategoryId,
+        layoutX: 0,
+        layoutY: 10,
+        isActive: true,
+      },
+    });
 
     const showResponse = await request(app.getHttpServer())
       .get(`/api/v1/public/shows/${publicShowId}`)
@@ -506,7 +567,15 @@ describe('Public catalog (e2e)', () => {
     const event = await createEvent(`Concurrent reservation ${suffix}`);
     const show = await createShow(event.id, futureDate(15));
     await prisma.showSeat.create({
-      data: { showId: show.id, seatId: seatIds[0]! },
+      data: {
+        showId: show.id,
+        seatId: seatIds[0]!,
+        rowLabel: 'A',
+        seatNumber: 1,
+        seatCategoryId,
+        layoutX: 0,
+        layoutY: 10,
+      },
     });
 
     const body = {

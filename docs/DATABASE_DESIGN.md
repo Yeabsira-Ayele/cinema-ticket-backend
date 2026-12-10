@@ -252,10 +252,11 @@ Checks: `role = 'owner' OR cinema_id IS NOT NULL`. MFA is **derived from role** 
 
 **`seat_categories`**: `cinema_id`, `code`, `name`; case-insensitive unique (`cinema_id`, `code`) and (`cinema_id`, `name`). Data-driven so pricing tiers can change.
 
-**`file_objects`** - metadata only; binaries live in private object storage
+**`file_objects`** - metadata only; binaries live in private storage (local filesystem in development, private object storage in staging/production)
 
 | Column | Type | Notes |
 |---|---|---|
+| id | uuid PK | |
 | cinema_id | uuid FK cinemas | |
 | category | file_category | not null |
 | storage_key | text | unique |
@@ -264,6 +265,7 @@ Checks: `role = 'owner' OR cinema_id IS NOT NULL`. MFA is **derived from role** 
 | checksum_sha256 | text | |
 | scan_status | text | pending / clean / infected / skipped |
 | uploaded_by_user_id | uuid FK staff_users | null for customer uploads |
+| created_at, updated_at | timestamptz | |
 
 **`events`**
 
@@ -273,7 +275,7 @@ Checks: `role = 'owner' OR cinema_id IS NOT NULL`. MFA is **derived from role** 
 | event_type_id | uuid FK event_types | not null |
 | title | text | not null |
 | description | text | |
-| poster_file_id | uuid FK file_objects | |
+| poster_file_id | uuid FK file_objects | nullable; private storage key is never exposed |
 | duration_minutes | int | `> 0` |
 | runs_from, runs_to | date | optional event dates |
 | visibility | event_visibility | not null, default public |
@@ -327,9 +329,14 @@ Constraint: **exclusion constraint on `(auditorium_id, tstzrange(occupied_from, 
 |---|---|---|
 | show_id | uuid FK shows | not null |
 | seat_id | uuid FK seats | not null |
+| row_label, seat_number | text, int | immutable seat-label snapshot at show creation |
+| seat_category_id | uuid FK seat_categories | immutable pricing-category snapshot |
+| layout_x, layout_y | double precision | immutable seat-position snapshot; nullable |
 | state | seat_state | not null, default available |
 | hold_expires_at | timestamptz | set while `held` and evidence not yet submitted; **NULL while held means protected by timely evidence** (section 5.2) |
 | reservation_id | uuid FK reservations | current holder/owner |
+
+Show creation copies these seat properties into `show_seats` in the same transaction. Later auditorium layout edits affect future shows only; existing show maps and prices use the snapshots.
 
 Unique (`show_id`, `seat_id`) (NFR-INT-01). Checks: `state = 'available'` implies `reservation_id IS NULL AND hold_expires_at IS NULL`; `state = 'booked'` implies `reservation_id IS NOT NULL AND hold_expires_at IS NULL`. Rows are generated when a show is created, so later seat-layout edits do not alter existing shows.
 
@@ -820,7 +827,7 @@ Concurrency tests are mandatory (NFR-TST-02): many parallel hold requests for on
 | D-2 | **Late evidence:** the SRS implies a customer can still pay after the hold expired (FR-PAY-10), leading to the 30-minute window. Confirm that evidence submitted after expiry is accepted and verified. | reservation transitions, 5.2 |
 | D-3 | **Content translations:** are event titles and descriptions needed in Amharic and Afaan Oromo, or only the UI? If yes, add `event_translations`. | events |
 | D-4 | **VAT/tax:** not mentioned in the SRS. Is VAT included in prices or reported separately? | payments, reports |
-| D-5 | **Seat-layout changes** after shows exist: this design snapshots seats into `show_seats` at show creation. Confirm that layout edits apply only to future shows. | seats, show_seats |
+| D-5 | **Seat-layout changes** after shows exist: show-seat identity, category and position are snapshotted at show creation; layout edits apply only to future shows. | seats, show_seats |
 | D-6 | **QR token format:** random 128-bit token (this design) vs signed token (architecture item 14). | tickets |
 | D-7 | **No customers table:** confirm that contact snapshots on reservations are enough, with no cross-booking customer profile. | reservations |
 | D-8 | Open SRS items that affect data: max seats per booking and default invitation limit (OI-14), staff visibility days (OI-15), bulk-import template (OI-12), default buffers (OI-13). | `app_settings`, guest_import_batches |

@@ -97,6 +97,16 @@ enum DeliveryStatus {
   FAILED
 }
 
+enum FileCategory {
+  payment_evidence
+  ticket_pdf
+  poster
+  import_file
+  other
+
+  @@map("file_category")
+}
+
 // ─────────────────────────────────────────────
 // ADMIN & STAFF
 // ─────────────────────────────────────────────
@@ -124,6 +134,7 @@ model AdminUser {
   createdShows            Show[]
   createdReservations     Reservation[]       @relation("ReservationCreatedByUser")
   createdClosures         AuditoriumClosure[] @relation("AuditoriumClosureCreatedByUser")
+  uploadedFiles           FileObject[]
   createdGuestInvitations GuestInvitation[]   @relation("GuestInvitationCreatedByUser")
   revokedGuestInvitations GuestInvitation[]   @relation("GuestInvitationRevokedByUser")
 
@@ -586,6 +597,7 @@ model Cinema {
   adminUsers     AdminUser[]
   auditLogs      AdminAuditLog[]
   appSettings    AppSetting[]
+  fileObjects    FileObject[]
   eventTypes     EventType[]
   seatCategories SeatCategory[]
   events         Event[]
@@ -636,14 +648,38 @@ model SeatCategory {
   seats       Seat[]
   eventPrices EventPrice[]
   showPrices  ShowPrice[]
+  showSeats   ShowSeat[]
 
   @@map("seat_categories")
+}
+
+model FileObject {
+  id               String       @id @default(uuid()) @db.Uuid
+  cinemaId         String       @map("cinema_id") @db.Uuid
+  category         FileCategory
+  storageKey       String       @unique @map("storage_key")
+  originalName     String       @map("original_name")
+  mimeType         String       @map("mime_type")
+  sizeBytes        BigInt       @map("size_bytes")
+  checksumSha256   String       @map("checksum_sha256")
+  scanStatus       String       @default("pending") @map("scan_status")
+  uploadedByUserId String?      @map("uploaded_by_user_id") @db.Uuid
+  createdAt        DateTime     @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt        DateTime     @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  cinema         Cinema     @relation(fields: [cinemaId], references: [id], onDelete: Restrict)
+  uploadedByUser AdminUser? @relation(fields: [uploadedByUserId], references: [id], onDelete: SetNull)
+  events         Event[]
+
+  @@index([cinemaId, category, createdAt])
+  @@map("file_objects")
 }
 
 model Event {
   id                   String          @id @default(uuid()) @db.Uuid
   cinemaId             String          @map("cinema_id") @db.Uuid
   eventTypeId          String          @map("event_type_id") @db.Uuid
+  posterFileId         String?         @map("poster_file_id") @db.Uuid
   title                String
   description          String?         @db.Text
   durationMinutes      Int?            @map("duration_minutes")
@@ -661,6 +697,7 @@ model Event {
 
   cinema            Cinema            @relation(fields: [cinemaId], references: [id], onDelete: Restrict)
   eventType         EventType         @relation(fields: [eventTypeId], references: [id], onDelete: Restrict)
+  posterFile        FileObject?       @relation(fields: [posterFileId], references: [id], onDelete: Restrict)
   defaultAuditorium Auditorium?       @relation("EventDefaultAuditorium", fields: [defaultAuditoriumId], references: [id], onDelete: Restrict)
   creator           AdminUser         @relation(fields: [createdBy], references: [id], onDelete: Restrict)
   prices            EventPrice[]
@@ -669,6 +706,7 @@ model Event {
 
   @@index([cinemaId, status])
   @@index([cinemaId, createdAt])
+  @@index([posterFileId])
   @@map("events")
 }
 
@@ -779,22 +817,29 @@ model ShowPrice {
 }
 
 model ShowSeat {
-  id            String    @id @default(uuid()) @db.Uuid
-  showId        String    @map("show_id") @db.Uuid
-  seatId        String    @map("seat_id") @db.Uuid
-  state         SeatState @default(available)
-  holdExpiresAt DateTime? @map("hold_expires_at") @db.Timestamptz(6)
-  reservationId String?   @map("reservation_id") @db.Uuid
-  createdAt     DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt     DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
+  id             String    @id @default(uuid()) @db.Uuid
+  showId         String    @map("show_id") @db.Uuid
+  seatId         String    @map("seat_id") @db.Uuid
+  rowLabel       String    @map("row_label")
+  seatNumber     Int       @map("seat_number")
+  seatCategoryId String    @map("seat_category_id") @db.Uuid
+  layoutX        Float?    @map("layout_x")
+  layoutY        Float?    @map("layout_y")
+  state          SeatState @default(available)
+  holdExpiresAt  DateTime? @map("hold_expires_at") @db.Timestamptz(6)
+  reservationId  String?   @map("reservation_id") @db.Uuid
+  createdAt      DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt      DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
 
   show             Show              @relation(fields: [showId], references: [id], onDelete: Restrict)
   seat             Seat              @relation(fields: [seatId], references: [id], onDelete: Restrict)
+  seatCategory     SeatCategory      @relation(fields: [seatCategoryId], references: [id], onDelete: Restrict)
   reservation      Reservation?      @relation(fields: [reservationId], references: [id], onDelete: Restrict)
   reservationItems ReservationItem[]
 
   @@unique([showId, seatId])
   @@index([showId, state])
+  @@index([showId, seatCategoryId])
   @@map("show_seats")
 }
 

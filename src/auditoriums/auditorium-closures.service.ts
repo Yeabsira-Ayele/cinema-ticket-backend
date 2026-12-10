@@ -7,6 +7,7 @@ import {
 } from '../common/catalog/catalog-errors.js';
 import { parseSort, type SortTerm } from '../common/catalog/catalog-query.js';
 import { PrismaService } from '../prisma/prisma.service.js';
+import type { CatalogListQueryDto } from '../common/dto/catalog-list-query.dto.js';
 import type {
   AuditoriumClosureListQueryDto,
   CreateAuditoriumClosureDto,
@@ -43,6 +44,71 @@ export class AuditoriumClosuresService {
       this.prisma.auditoriumClosure.count({ where }),
     ]);
     return { items, total };
+  }
+
+  async listConflicts(cinemaId: string, query: CatalogListQueryDto) {
+    const offset = (query.page - 1) * query.pageSize;
+    const [items, countRows] = await Promise.all([
+      this.prisma.$queryRaw<
+        {
+          showId: string;
+          closureId: string;
+          auditoriumId: string;
+          eventId: string;
+          eventTitle: string;
+          auditoriumName: string;
+          startsAt: Date;
+          endsAt: Date;
+          confirmedReservationCount: number;
+        }[]
+      >(Prisma.sql`
+        SELECT
+          conflict.show_id AS "showId",
+          conflict.closure_id AS "closureId",
+          conflict.auditorium_id AS "auditoriumId",
+          e.id AS "eventId",
+          e.title AS "eventTitle",
+          a.name AS "auditoriumName",
+          s.starts_at AS "startsAt",
+          s.ends_at AS "endsAt",
+          COUNT(r.id)::int AS "confirmedReservationCount"
+        FROM v_closure_conflicts conflict
+        JOIN shows s ON s.id = conflict.show_id
+        JOIN events e ON e.id = s.event_id
+        JOIN auditoriums a ON a.id = conflict.auditorium_id
+        LEFT JOIN reservations r
+          ON r.show_id = s.id
+          AND r.status = 'confirmed'
+        WHERE s.cinema_id = ${cinemaId}::uuid
+          AND s.status = 'scheduled'
+        GROUP BY
+          conflict.show_id,
+          conflict.closure_id,
+          conflict.auditorium_id,
+          e.id,
+          a.id,
+          s.starts_at,
+          s.ends_at
+        ORDER BY s.starts_at ASC, conflict.closure_id ASC
+        LIMIT ${query.pageSize}
+        OFFSET ${offset}
+      `),
+      this.prisma.$queryRaw<{ total: number }[]>(Prisma.sql`
+        SELECT COUNT(*)::int AS total
+        FROM v_closure_conflicts conflict
+        JOIN shows s ON s.id = conflict.show_id
+        WHERE s.cinema_id = ${cinemaId}::uuid
+          AND s.status = 'scheduled'
+      `),
+    ]);
+    return {
+      items: items.map((item) => ({
+        ...item,
+        startsAt: item.startsAt.toISOString(),
+        endsAt: item.endsAt.toISOString(),
+      })),
+      total: countRows[0]?.total ?? 0,
+    };
   }
 
   async create(

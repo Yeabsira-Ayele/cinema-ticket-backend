@@ -332,10 +332,10 @@ Slow or retryable work runs on BullMQ and returns `202` to the caller: payment v
 | Upload | Endpoint | Content type | Allowed types | Size limit |
 |---|---|---|---|---|
 | Payment receipt | `POST /public/reservations/{id}/payment-evidence` | `multipart/form-data`, part `file` | image/jpeg, image/png, image/webp (PDF not allowed unless the Links.et contract supports it) | **TBD [OPEN Q-9]** (proposal: 5 MB) |
-| Event poster | `PUT /admin/events/{id}/poster` | `multipart/form-data`, part `file` | image/jpeg, image/png, image/webp | TBD (proposal: 5 MB) |
+| Event poster | `PUT /admin/events/{id}/poster` | `multipart/form-data`, part `file` | image/jpeg, image/png, image/webp | 5 MB (proposed) |
 | Guest import | `POST /admin/events/{id}/invitations/import` | `multipart/form-data`, part `file` | `.xlsx`, `.csv` | TBD (OI-12) |
 
-Rules (NFR-SEC-08): validate declared type **and** content signature; reject mismatches with `415`; enforce size with `413`; store privately in object storage; write `file_objects` metadata including `checksum_sha256` and `scan_status`; never expose a permanent public URL. Private files are served only through authenticated endpoints that return a **short-lived signed URL** (`downloadUrl`, `expiresAt`).
+Rules (NFR-SEC-08): validate declared type **and** content signature; reject mismatches with `415`; enforce size with `413`; store binaries privately; write `file_objects` metadata including `checksum_sha256` and `scan_status`; never expose a storage key or permanent public object URL. Posters are streamed through authenticated `GET /admin/events/{id}/poster` for admins. For posters attached to a published, public event, `GET /public/events/{eventId}/poster` streams the bytes through the API only after checking the event's current status and visibility; it returns `404` otherwise and uses `Cache-Control: public, max-age=5, must-revalidate`. All other private files are served only through authenticated endpoints that return a **short-lived signed URL** (`downloadUrl`, `expiresAt`). Development may use local filesystem storage; staging and production use private object storage.
 
 ## 4.5 Rate limiting and bot protection (NFR-SEC-09)
 
@@ -432,17 +432,18 @@ Validation: `email` valid, lower-cased server-side; `password` 1-128 chars on lo
 
 Database: `cinemas`, `event_types`, `events`, `event_prices`, `shows`, `show_prices`, `show_seats`, `seats`, `seat_categories`. SRS: FR-BKG-01..04, FR-EVT-13, FR-CON-05.
 
-Visibility rule (FR-EVT-13): customers see an event only when `status = 'published' AND visibility = 'public'`. Invitation-only events and their shows and seat maps are returned only with a valid guest session (G) for that event; otherwise `404 NOT_FOUND` (FR-INV-06, nothing is exposed). Cancelled and completed shows are not listed but resolve with `status` for customers who already hold bookings.
+Visibility rule (FR-EVT-13): the public catalog exposes an event only when `status = 'published' AND visibility = 'public'`. Invitation-only events and their shows and seat maps always return `404 NOT_FOUND` from the catalog, including when a guest session exists; guest-session booking flows are separate and out of scope for this sprint. Cancelled and completed shows are not listed but resolve with `status` for customers who already hold bookings.
 
 | Method | Path | Auth | Purpose | Success | Errors |
 |---|---|---|---|---|---|
 | GET | `/public/cinema` | P | Name, address, phone, email, timezone (FR-CON-05) | 200 | - |
 | GET | `/public/event-types` | P | Active event types | 200 | - |
-| GET | `/public/events` | P or G | Published public events (plus the guest's invitation-only event when G) | 200 | 400 |
-| GET | `/public/events/{eventId}` | P or G | Event detail: poster, description, duration, default prices | 200 | 404 |
-| GET | `/public/events/{eventId}/shows` | P or G | Upcoming bookable shows of the event | 200 | 404 |
-| GET | `/public/shows/{showId}` | P or G | Show detail: times, auditorium name, prices by category, availability counts | 200 | 404 |
-| GET | `/public/shows/{showId}/seats` | P or G | Seat map with per-seat state and price (also the 2D data; architecture 6) | 200 | 404 |
+| GET | `/public/events` | P | Published public events only | 200 | 400 |
+| GET | `/public/events/{eventId}` | P | Event detail: poster, description, duration, default prices | 200 | 404 |
+| GET | `/public/events/{eventId}/poster` | P | Stream the poster only while its event is published and public; never return a storage URL | 200 | 404 |
+| GET | `/public/events/{eventId}/shows` | P | Upcoming bookable shows of a published public event | 200 | 404 |
+| GET | `/public/shows/{showId}` | P | Show detail: times, auditorium name, prices by category, availability counts | 200 | 404 |
+| GET | `/public/shows/{showId}/seats` | P | Seat map with per-seat state and price (also the 2D data; architecture 6) | 200 | 404 |
 
 Filters for `GET /public/events`: `typeId`, `q` (title), `from`, `to` (event/show dates), `sort` in `title`, `nextShowAt` (default `nextShowAt:asc`). Show buffers (setup/cleanup) are never exposed (FR-SCH-13).
 
@@ -816,6 +817,7 @@ Success `200/201`; errors `400`, `409` (duplicate), `403`.
 | PATCH | `/admin/events/{id}` | Edit (FR-EVT-02/04..08) | 200 | 400, 422 |
 | PUT | `/admin/events/{id}/prices` | Replace default prices by seat category (FR-EVT-08) | 200 | 400 |
 | PUT | `/admin/events/{id}/poster` | Upload poster (multipart) | 200 | 413, 415 |
+| GET | `/admin/events/{id}/poster` | Stream the poster to an authenticated admin for preview | 200 | 404 |
 | POST | `/admin/events/{id}/publish` | `draft/unpublished` to `published` (FR-EVT-03) | 200 | 422 |
 | POST | `/admin/events/{id}/unpublish` | `published` to `unpublished` | 200 | 422 |
 | GET | `/admin/events/{id}/reservations` | Reservations of the event (FR-EVT-09); same filters as 5.10 | 200 | 404 |
@@ -904,7 +906,7 @@ Date, time or auditorium changes are **not** done with `PATCH`; they use schedul
 }
 ```
 
-Behaviour: effective buffers are resolved once at creation (show override, else event override, else auditorium default; FR-SCH-11). `prices: null` copies event default prices into `show_prices` (FR-SCH-03). One transaction creates the show and generates its `show_seats` rows from active seats (so later layout edits do not alter it, D-5). Overlap including buffers is checked by the exclusion constraint (FR-SCH-04/10/12); a conflict returns `409 SHOW_OVERLAP` with `details` containing the conflicting show id. Different auditoriums may overlap (FR-SCH-05). Validation: `endsAt > startsAt`; auditorium active and not closed in the interval; event not cancelled.
+Behaviour: effective buffers are resolved once at creation (show override, else event override, else auditorium default; FR-SCH-11). `prices: null` copies event default prices into `show_prices` (FR-SCH-03). One transaction creates the show and snapshots each active seat's label, category and position in `show_seats`; later auditorium layout edits do not alter existing shows (D-5). Every category in the snapshot must have a show price. Overlap including buffers is checked by the exclusion constraint (FR-SCH-04/10/12); a conflict returns `409 SHOW_OVERLAP` with `details` containing the conflicting show id. Different auditoriums may overlap (FR-SCH-05). Validation: `endsAt > startsAt`; auditorium active and not closed in the show interval; event not cancelled.
 
 ## 5.9 Cancellations and Schedule Changes
 
@@ -1525,7 +1527,7 @@ No other emails exist (FR-NOT-04, FR-COM-03).
 
 ## 6.3 Private object storage
 
-Receipts, ticket PDFs and posters are stored privately; the database keeps metadata only (`file_objects`). Files are returned only as authenticated, short-lived signed URLs (4.4). Development uses local storage or an emulator (ADR-008).
+Receipts, ticket PDFs and posters are stored privately; the database keeps metadata only (`file_objects`). Event posters are streamed through an authenticated admin endpoint; posters for currently published public events may also be streamed through the public endpoint in 5.2 without exposing an object URL. All other private files are returned only as authenticated, short-lived signed URLs (4.4). Development uses local storage or an emulator; staging and production use private object storage (ADR-008).
 
 ---
 

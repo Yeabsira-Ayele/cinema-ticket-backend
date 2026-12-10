@@ -14,6 +14,7 @@ import {
   validateDateRange,
 } from '../common/catalog/catalog-query.js';
 import { PrismaService } from '../prisma/prisma.service.js';
+import { FileStorageService } from '../files/file-storage.service.js';
 import {
   derivePublicSeatState,
   lowestPublicPrice,
@@ -31,6 +32,7 @@ interface PublicEventRow {
   typeName: string;
   durationMinutes: number | null;
   nextShowAt: Date | null;
+  posterFileId: string | null;
   defaultPrices: string[] | null;
 }
 
@@ -100,6 +102,7 @@ export class PublicCatalogService {
   constructor(
     private readonly prisma: PrismaService,
     config: ConfigService,
+    private readonly fileStorage: FileStorageService,
   ) {
     this.cinemaId = config.getOrThrow<string>('DEFAULT_CINEMA_ID');
   }
@@ -182,6 +185,7 @@ export class PublicCatalogService {
           event_type.id AS type_id,
           event_type.name AS type_name,
           e.duration_minutes,
+          e.poster_file_id,
           next_show.next_show_at,
           default_price.prices AS default_prices
         FROM events e
@@ -229,6 +233,7 @@ export class PublicCatalogService {
             type_id AS "typeId",
             type_name AS "typeName",
             duration_minutes AS "durationMinutes",
+            poster_file_id AS "posterFileId",
             next_show_at AS "nextShowAt",
             default_prices AS "defaultPrices"
           FROM public_events
@@ -247,7 +252,9 @@ export class PublicCatalogService {
         title: event.title,
         type: { id: event.typeId, name: event.typeName },
         durationMinutes: event.durationMinutes,
-        posterUrl: null,
+        posterUrl: event.posterFileId
+          ? `/api/v1/public/events/${event.id}/poster`
+          : null,
         nextShowAt: event.nextShowAt?.toISOString() ?? null,
         fromPrice: lowestPublicPrice(event.defaultPrices ?? []),
       })),
@@ -271,6 +278,7 @@ export class PublicCatalogService {
         title: true,
         description: true,
         durationMinutes: true,
+        posterFileId: true,
         eventType: {
           select: { id: true, name: true },
         },
@@ -296,13 +304,48 @@ export class PublicCatalogService {
       type: { id: event.eventType.id, name: event.eventType.name },
       description: event.description,
       durationMinutes: event.durationMinutes,
-      posterUrl: null,
+      posterUrl: event.posterFileId
+        ? `/api/v1/public/events/${event.id}/poster`
+        : null,
       prices: event.prices.map((price) => ({
         seatCategory: price.seatCategory,
         price: money(price.price),
         currency: price.currency,
       })),
     });
+  }
+
+  async getEventPoster(eventId: string) {
+    const event = await this.prisma.event.findFirst({
+      where: {
+        id: eventId,
+        cinemaId: this.cinemaId,
+        status: 'published',
+        visibility: 'public',
+      },
+      select: {
+        posterFile: {
+          select: {
+            category: true,
+            storageKey: true,
+            mimeType: true,
+            scanStatus: true,
+          },
+        },
+      },
+    });
+    const file = event?.posterFile;
+    if (
+      !file ||
+      file.category !== 'poster' ||
+      !['clean', 'skipped'].includes(file.scanStatus)
+    ) {
+      notFound('Event poster');
+    }
+    return {
+      bytes: await this.fileStorage.get(file.storageKey),
+      mimeType: file.mimeType,
+    };
   }
 
   async listEventShows(eventId: string, query: PublicPaginationQueryDto) {
@@ -362,7 +405,7 @@ export class PublicCatalogService {
         s.ends_at AS "endsAt",
         a.name AS "auditoriumName",
         COUNT(ss.id) FILTER (
-          WHERE seat.id IS NOT NULL AND (
+          WHERE (
             ss.state = 'available'
             OR (ss.state = 'held'
               AND ss.hold_expires_at IS NOT NULL
@@ -370,23 +413,18 @@ export class PublicCatalogService {
           )
         )::int AS available,
         COUNT(ss.id) FILTER (
-          WHERE seat.id IS NOT NULL
-            AND ss.state = 'held'
+          WHERE ss.state = 'held'
             AND (ss.hold_expires_at IS NULL
               OR ss.hold_expires_at > CURRENT_TIMESTAMP)
         )::int AS held,
         COUNT(ss.id) FILTER (
-          WHERE seat.id IS NOT NULL AND ss.state = 'booked'
+          WHERE ss.state = 'booked'
         )::int AS booked
       FROM shows s
       JOIN events e ON e.id = s.event_id AND e.cinema_id = s.cinema_id
       JOIN auditoriums a
         ON a.id = s.auditorium_id AND a.cinema_id = s.cinema_id
       LEFT JOIN show_seats ss ON ss.show_id = s.id
-      LEFT JOIN seats seat
-        ON seat.id = ss.seat_id
-        AND seat.auditorium_id = a.id
-        AND seat.is_active = TRUE
       WHERE s.id = ${showId}::uuid
         AND s.cinema_id = ${this.cinemaId}::uuid
         AND e.status = 'published'
@@ -434,30 +472,26 @@ export class PublicCatalogService {
         s.id AS "showId",
         a.layout,
         statement_timestamp() AS "asOf",
-        seat.id AS "seatId",
-        seat.row_label AS "rowLabel",
-        seat.seat_number AS "seatNumber",
+        ss.seat_id AS "seatId",
+        ss.row_label AS "rowLabel",
+        ss.seat_number AS "seatNumber",
         category.code AS "categoryCode",
         sp.price,
         ss.state,
         ss.hold_expires_at AS "holdExpiresAt",
-        seat.layout_x AS "layoutX",
-        seat.layout_y AS "layoutY"
+        ss.layout_x AS "layoutX",
+        ss.layout_y AS "layoutY"
       FROM shows s
       JOIN events e ON e.id = s.event_id AND e.cinema_id = s.cinema_id
       JOIN auditoriums a
         ON a.id = s.auditorium_id AND a.cinema_id = s.cinema_id
       LEFT JOIN show_seats ss ON ss.show_id = s.id
-      LEFT JOIN seats seat
-        ON seat.id = ss.seat_id
-        AND seat.auditorium_id = a.id
-        AND seat.is_active = TRUE
       LEFT JOIN seat_categories category
-        ON category.id = seat.seat_category_id
+        ON category.id = ss.seat_category_id
         AND category.cinema_id = s.cinema_id
       LEFT JOIN show_prices sp
         ON sp.show_id = s.id
-        AND sp.seat_category_id = seat.seat_category_id
+        AND sp.seat_category_id = ss.seat_category_id
         AND sp.is_active = TRUE
       WHERE s.id = ${showId}::uuid
         AND s.cinema_id = ${this.cinemaId}::uuid
@@ -465,7 +499,7 @@ export class PublicCatalogService {
         AND s.starts_at > CURRENT_TIMESTAMP
         AND e.status = 'published'
         AND e.visibility = 'public'
-      ORDER BY seat.row_label ASC, seat.seat_number ASC
+      ORDER BY ss.row_label ASC, ss.seat_number ASC
     `);
     const first = rows[0];
     if (!first) notFound('Show');
@@ -630,25 +664,21 @@ export class PublicCatalogService {
       const prices = await tx.$queryRaw<ReservationPriceRow[]>(Prisma.sql`
         SELECT
           show_seat.id AS "showSeatId",
-          seat.id AS "seatId",
-          seat.row_label AS "rowLabel",
-          seat.seat_number AS "seatNumber",
+          show_seat.seat_id AS "seatId",
+          show_seat.row_label AS "rowLabel",
+          show_seat.seat_number AS "seatNumber",
           show_price.price AS "unitPrice",
           show_price.currency
         FROM show_seats show_seat
-        JOIN seats seat
-          ON seat.id = show_seat.seat_id
-          AND seat.auditorium_id = ${show.auditoriumId}::uuid
-          AND seat.is_active = TRUE
         JOIN show_prices show_price
           ON show_price.show_id = show_seat.show_id
-          AND show_price.seat_category_id = seat.seat_category_id
+          AND show_price.seat_category_id = show_seat.seat_category_id
           AND show_price.is_active = TRUE
         WHERE show_seat.id IN (${Prisma.join(
           heldSeatRecordIds.map((id) => Prisma.sql`${id}::uuid`),
         )})
           AND show_seat.reservation_id = ${reservationId}::uuid
-        ORDER BY seat.row_label ASC, seat.seat_number ASC
+        ORDER BY show_seat.row_label ASC, show_seat.seat_number ASC
       `);
       if (
         prices.length !== heldSeats.length ||

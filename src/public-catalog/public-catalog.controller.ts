@@ -8,6 +8,7 @@ import {
   ParseUUIDPipe,
   Post,
   Query,
+  StreamableFile,
   UseFilters,
   UseGuards,
 } from '@nestjs/common';
@@ -41,6 +42,19 @@ export class PublicCatalogController {
   @Get('events')
   listEvents(@Query() query: PublicEventListQueryDto) {
     return this.catalog.listEvents(query);
+  }
+
+  @Get('events/:eventId/poster')
+  @Header('Cache-Control', 'public, max-age=5, must-revalidate')
+  @Header('X-Content-Type-Options', 'nosniff')
+  async getEventPoster(
+    @Param('eventId', new ParseUUIDPipe()) eventId: string,
+  ) {
+    const poster = await this.catalog.getEventPoster(eventId);
+    return new StreamableFile(poster.bytes, {
+      type: poster.mimeType,
+      disposition: 'inline',
+    });
   }
 
   @Get('events/:eventId')
