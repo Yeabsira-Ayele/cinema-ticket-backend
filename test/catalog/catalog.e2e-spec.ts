@@ -1,7 +1,7 @@
 ﻿import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { JwtService } from '@nestjs/jwt';
-import { AdminRole } from '@prisma/client';
+import { AdminRole, EventStatus, EventVisibility } from '@prisma/client';
 import cookieParser from 'cookie-parser';
 import request from 'supertest';
 import { randomBytes, randomUUID } from 'node:crypto';
@@ -457,8 +457,12 @@ describe('Back-office catalog (e2e)', () => {
     expect(response.body.error.code).toBe('BUSINESS_RULE_VIOLATION');
   });
 
-  it('validates poster content and streams it only to admins or public events', async () => {
+  it('publishes invitation-only events publicly and hides them after unpublishing', async () => {
     const event = await createEvent('poster-event');
+    await prisma.event.update({
+      where: { id: event.id },
+      data: { visibility: EventVisibility.invitation_only },
+    });
     const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0x00]);
     await request(app.getHttpServer())
       .put(`/api/v1/admin/events/${event.id}/poster`)
@@ -490,10 +494,21 @@ describe('Back-office catalog (e2e)', () => {
       .get(`/api/v1/public/events/${event.id}/poster`)
       .expect(404);
     await request(app.getHttpServer())
+      .get(`/api/v1/public/events/${event.id}`)
+      .expect(404);
+    const published = await request(app.getHttpServer())
       .post(`/api/v1/admin/events/${event.id}/publish`)
       .set('Authorization', `Bearer ${adminToken}`)
       .send({})
       .expect(200);
+    expect(published.body.data.status).toBe(EventStatus.published);
+    expect(published.body.data.visibility).toBe(EventVisibility.public);
+
+    const publicEvent = await request(app.getHttpServer())
+      .get(`/api/v1/public/events/${event.id}`)
+      .expect(200);
+    expect(publicEvent.body.data.id).toBe(event.id);
+
     const publicPoster = await request(app.getHttpServer())
       .get(`/api/v1/public/events/${event.id}/poster`)
       .expect(200);
@@ -501,6 +516,19 @@ describe('Back-office catalog (e2e)', () => {
       'public, max-age=5, must-revalidate',
     );
     expect(publicPoster.headers['content-type']).toMatch(/image\/jpeg/);
+
+    const unpublished = await request(app.getHttpServer())
+      .post(`/api/v1/admin/events/${event.id}/unpublish`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({})
+      .expect(200);
+    expect(unpublished.body.data.status).toBe(EventStatus.unpublished);
+    await request(app.getHttpServer())
+      .get(`/api/v1/public/events/${event.id}`)
+      .expect(404);
+    await request(app.getHttpServer())
+      .get(`/api/v1/public/events/${event.id}/poster`)
+      .expect(404);
   });
 
   it('rejects show patches containing time or auditorium changes', async () => {
