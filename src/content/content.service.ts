@@ -364,7 +364,10 @@ export class ContentService {
     }
     await this.prisma.event.update({
       where: { id },
-      data: { status: EventStatus.published },
+      data: {
+        status: EventStatus.published,
+        visibility: EventVisibility.public,
+      },
     });
     return this.getEvent(cinemaId, id);
   }
