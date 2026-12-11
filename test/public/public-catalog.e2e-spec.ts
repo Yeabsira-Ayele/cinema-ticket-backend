@@ -14,6 +14,7 @@ import request from 'supertest';
 import { randomUUID } from 'node:crypto';
 import { AppModule } from '../../src/app.module.js';
 import { PrismaService } from '../../src/prisma/prisma.service.js';
+import { ReservationHoldCleanupService } from '../../src/public-catalog/reservation-hold-cleanup.service.js';
 
 describe('Public catalog (e2e)', () => {
   let app: INestApplication;
@@ -327,11 +328,20 @@ describe('Public catalog (e2e)', () => {
     if (prisma && adminId) {
       await prisma.$transaction(async (tx) => {
         await tx.reservationItem.deleteMany({
+          where: { showSeat: { showId: { in: showIds } } },
+        });
+        await tx.reservationItem.deleteMany({
           where: { reservationId: { in: reservationIds } },
+        });
+        await tx.idempotencyKey.deleteMany({
+          where: { scope: `hold:${cinemaId}` },
         });
         await tx.showSeat.deleteMany({ where: { showId: { in: showIds } } });
         await tx.reservation.deleteMany({
           where: { id: { in: reservationIds } },
+        });
+        await tx.reservation.deleteMany({
+          where: { showId: { in: showIds } },
         });
         await tx.auditoriumClosure.deleteMany({
           where: { auditoriumId },
@@ -587,18 +597,21 @@ describe('Public catalog (e2e)', () => {
       },
       language: 'en',
     };
-    const responses = await Promise.all([
-      request(app.getHttpServer())
-        .post(`/api/v1/public/shows/${show.id}/reservations`)
-        .send(body),
-      request(app.getHttpServer())
-        .post(`/api/v1/public/shows/${show.id}/reservations`)
-        .send(body),
-    ]);
+    const responses = await Promise.all(
+      Array.from({ length: 10 }, (_, index) =>
+        request(app.getHttpServer())
+          .post(`/api/v1/public/shows/${show.id}/reservations`)
+          .set(
+            'Idempotency-Key',
+            `concurrent-${suffix.slice(0, 8)}-${String(index).padStart(4, '0')}`,
+          )
+          .send(body),
+      ),
+    );
 
-    expect(
-      responses.map(({ status }) => status).sort((left, right) => left - right),
-    ).toEqual([201, 409]);
+    const statuses = responses.map(({ status }) => status);
+    expect(statuses.filter((status) => status === 201)).toHaveLength(1);
+    expect(statuses.filter((status) => status === 409)).toHaveLength(9);
     const created = responses.find(({ status }) => status === 201)!;
     const conflict = responses.find(({ status }) => status === 409)!;
     const reservation = created.body.data.reservation as {
@@ -655,6 +668,235 @@ describe('Public catalog (e2e)', () => {
     expect(stored.reservationTokenHash).toHaveLength(64);
   });
 
+  it('holds an overlapping seat set all-or-nothing', async () => {
+    const event = await createEvent(`Overlapping reservation ${suffix}`);
+    const show = await createShow(event.id, futureDate(16));
+    for (const [index, seatId] of seatIds.slice(1, 4).entries()) {
+      await prisma.showSeat.create({
+        data: {
+          showId: show.id,
+          seatId,
+          rowLabel: 'B',
+          seatNumber: index + 1,
+          seatCategoryId,
+          layoutX: index * 40,
+          layoutY: 20,
+        },
+      });
+    }
+    const bodyA = {
+      seatIds: seatIds.slice(1, 3),
+      contact: {
+        fullName: 'Overlap Guest A',
+        email: `overlap-a-${suffix}@example.test`,
+        phone: '+251911223345',
+      },
+      language: 'en',
+    };
+    const bodyB = {
+      seatIds: seatIds.slice(2, 4),
+      contact: {
+        fullName: 'Overlap Guest B',
+        email: `overlap-b-${suffix}@example.test`,
+        phone: '+251911223346',
+      },
+      language: 'en',
+    };
+    const responses = await Promise.all([
+      request(app.getHttpServer())
+        .post(`/api/v1/public/shows/${show.id}/reservations`)
+        .set('Idempotency-Key', `overlap-a-${suffix.slice(0, 16)}`)
+        .send(bodyA),
+      request(app.getHttpServer())
+        .post(`/api/v1/public/shows/${show.id}/reservations`)
+        .set('Idempotency-Key', `overlap-b-${suffix.slice(0, 16)}`)
+        .send(bodyB),
+    ]);
+    expect(
+      responses
+        .map(({ status }) => status)
+        .sort((left, right) => left - right),
+    ).toEqual([201, 409]);
+    const winning = responses.find(({ status }) => status === 201)!;
+    reservationIds.push(winning.body.data.reservation.id);
+    const losing = responses.find(({ status }) => status === 409)!;
+    expect(losing.body.error.code).toBe('SEAT_UNAVAILABLE');
+    expect(losing.body.error.details.seatIds).toBeDefined();
+    await expect(
+      prisma.reservation.count({
+        where: { showId: show.id, status: ReservationStatus.pending_payment },
+      }),
+    ).resolves.toBe(1);
+  });
+
+  it('replays the same idempotency key and rejects a changed body', async () => {
+    const event = await createEvent(`Idempotent reservation ${suffix}`);
+    const show = await createShow(event.id, futureDate(17));
+    await prisma.showSeat.create({
+      data: {
+        showId: show.id,
+        seatId: seatIds[1]!,
+        rowLabel: 'C',
+        seatNumber: 1,
+        seatCategoryId,
+        layoutX: 0,
+        layoutY: 30,
+      },
+    });
+    const body = {
+      seatIds: [seatIds[1]!],
+      contact: {
+        fullName: 'Idempotent Guest',
+        email: `idempotent-${suffix}@example.test`,
+        phone: '+251911223347',
+      },
+      language: 'en',
+    };
+    const first = await request(app.getHttpServer())
+      .post(`/api/v1/public/shows/${show.id}/reservations`)
+      .set('Idempotency-Key', `replay-${suffix.slice(0, 16)}`)
+      .send(body);
+    if (first.status !== 201) {
+      throw new Error(
+        `Replay hold failed (${first.status}): ${JSON.stringify(first.body)}`,
+      );
+    }
+    reservationIds.push(first.body.data.reservation.id);
+
+    const replay = await request(app.getHttpServer())
+      .post(`/api/v1/public/shows/${show.id}/reservations`)
+      .set('Idempotency-Key', `replay-${suffix.slice(0, 16)}`)
+      .send(body)
+      .expect(201);
+    expect(replay.headers['idempotent-replay']).toBe('true');
+    expect(replay.body.data.reservation.id).toBe(first.body.data.reservation.id);
+    expect(replay.body.data.reservationToken).toBe(
+      first.body.data.reservationToken,
+    );
+
+    await request(app.getHttpServer())
+      .post(`/api/v1/public/shows/${show.id}/reservations`)
+      .set('Idempotency-Key', `replay-${suffix.slice(0, 16)}`)
+      .send({
+        ...body,
+        contact: { ...body.contact, phone: '+251911223348' },
+      })
+      .expect(422)
+      .expect(({ body: changed }) =>
+        expect(changed.error.code).toBe('IDEMPOTENCY_KEY_REUSED'),
+      );
+  });
+
+  it('allows an expired hold to be taken and cleanup does not release the new holder', async () => {
+    const event = await createEvent(`Expired hold ${suffix}`);
+    const show = await createShow(event.id, futureDate(18));
+    const oldReservationId = randomUUID();
+    await prisma.reservation.create({
+      data: {
+        id: oldReservationId,
+        cinemaId,
+        showId: show.id,
+        publicReference: `CTB-${randomUUID().replaceAll('-', '').slice(0, 8).toUpperCase()}`,
+        source: 'online',
+        status: ReservationStatus.pending_payment,
+        contactName: 'Old Holder',
+        contactEmail: `old-${suffix}@example.test`,
+        contactPhone: '+251911223349',
+        language: 'en',
+        reservationTokenHash: randomUUID().replaceAll('-', '').repeat(2),
+        reservationTokenExpiresAt: new Date(Date.now() - 60_000),
+      },
+    });
+    reservationIds.push(oldReservationId);
+    const showSeat = await prisma.showSeat.create({
+      data: {
+        showId: show.id,
+        seatId: seatIds[2]!,
+        rowLabel: 'D',
+        seatNumber: 1,
+        seatCategoryId,
+        layoutX: 0,
+        layoutY: 40,
+        state: SeatState.held,
+        holdExpiresAt: new Date(Date.now() - 60_000),
+        reservationId: oldReservationId,
+      },
+    });
+
+    const held = await request(app.getHttpServer())
+      .post(`/api/v1/public/shows/${show.id}/reservations`)
+      .set('Idempotency-Key', `expired-${suffix.slice(0, 16)}`)
+      .send({
+        seatIds: [seatIds[2]!],
+        contact: {
+          fullName: 'New Holder',
+          email: `new-${suffix}@example.test`,
+          phone: '+251911223350',
+        },
+        language: 'en',
+      })
+      .expect(201);
+    reservationIds.push(held.body.data.reservation.id);
+
+    await app.get(ReservationHoldCleanupService).releaseExpiredHolds();
+    const seatAfterCleanup = await prisma.showSeat.findUniqueOrThrow({
+      where: { id: showSeat.id },
+    });
+    expect(seatAfterCleanup.state).toBe(SeatState.held);
+    expect(seatAfterCleanup.reservationId).toBe(held.body.data.reservation.id);
+    await expect(
+      prisma.reservation.findUniqueOrThrow({
+        where: { id: oldReservationId },
+        select: { status: true, cancelReason: true },
+      }),
+    ).resolves.toMatchObject({
+      status: ReservationStatus.cancelled,
+      cancelReason: 'hold_expired',
+    });
+  });
+
+  it('reveals nothing when the reservation token is missing or wrong', async () => {
+    const event = await createEvent(`Token view ${suffix}`);
+    const show = await createShow(event.id, futureDate(19));
+    await prisma.showSeat.create({
+      data: {
+        showId: show.id,
+        seatId: seatIds[3]!,
+        rowLabel: 'E',
+        seatNumber: 1,
+        seatCategoryId,
+        layoutX: 0,
+        layoutY: 50,
+      },
+    });
+    const held = await request(app.getHttpServer())
+      .post(`/api/v1/public/shows/${show.id}/reservations`)
+      .set('Idempotency-Key', `token-view-${suffix.slice(0, 12)}`)
+      .send({
+        seatIds: [seatIds[3]!],
+        contact: {
+          fullName: 'Token Guest',
+          email: `token-${suffix}@example.test`,
+          phone: '+251911223351',
+        },
+        language: 'en',
+      })
+      .expect(201);
+    reservationIds.push(held.body.data.reservation.id);
+
+    await request(app.getHttpServer())
+      .get(`/api/v1/public/reservations/${held.body.data.reservation.id}`)
+      .expect(404);
+    await request(app.getHttpServer())
+      .get(`/api/v1/public/reservations/${held.body.data.reservation.id}`)
+      .set('X-Reservation-Token', `rt_${'0'.repeat(64)}`)
+      .expect(404);
+    await request(app.getHttpServer())
+      .get(`/api/v1/public/reservations/${held.body.data.reservation.id}`)
+      .set('X-Reservation-Token', held.body.data.reservationToken)
+      .expect(200);
+  });
+
   it('rejects a reservation when the auditorium is closed during the show', async () => {
     const event = await createEvent(`Closed auditorium ${suffix}`);
     const show = await createShow(event.id, futureDate(20));
@@ -670,6 +912,7 @@ describe('Public catalog (e2e)', () => {
 
     const response = await request(app.getHttpServer())
       .post(`/api/v1/public/shows/${show.id}/reservations`)
+      .set('Idempotency-Key', `closed-${suffix.slice(0, 16)}`)
       .send({
         seatIds: [seatIds[0]!],
         contact: {

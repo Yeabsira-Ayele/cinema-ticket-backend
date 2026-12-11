@@ -1,7 +1,13 @@
 import { HttpStatus, Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Prisma, SeatState } from '@prisma/client';
-import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import {
+  createCipheriv,
+  createDecipheriv,
+  createHash,
+  randomBytes,
+  randomUUID,
+} from 'node:crypto';
 import { notFound } from '../common/catalog/catalog-errors.js';
 import {
   CatalogHttpException,
@@ -98,6 +104,7 @@ interface ReservationPriceRow {
 @Injectable()
 export class PublicCatalogService {
   private readonly cinemaId: string;
+  private readonly idempotencyTokenKey: Buffer;
 
   constructor(
     private readonly prisma: PrismaService,
@@ -105,6 +112,10 @@ export class PublicCatalogService {
     private readonly fileStorage: FileStorageService,
   ) {
     this.cinemaId = config.getOrThrow<string>('DEFAULT_CINEMA_ID');
+    const keySource =
+      config.get<string>('IDEMPOTENCY_TOKEN_KEY') ??
+      config.getOrThrow<string>('JWT_ACCESS_SECRET');
+    this.idempotencyTokenKey = createHash('sha256').update(keySource).digest();
   }
 
   async getCinema() {
@@ -540,12 +551,37 @@ export class PublicCatalogService {
     showId: string,
     body: CreateReservationDto,
     acceptLanguage?: string,
+    idempotencyKey?: string,
   ) {
+    if (
+      !idempotencyKey ||
+      !/^[A-Za-z0-9_-]{16,64}$/.test(idempotencyKey)
+    ) {
+      throw new CatalogHttpException(
+        HttpStatus.BAD_REQUEST,
+        'VALIDATION_ERROR',
+        'Idempotency-Key is required and must contain 16-64 URL-safe characters.',
+      );
+    }
     const seatIds = body.seatIds.map((seatId) => seatId.toLowerCase());
     const language = this.resolveReservationLanguage(
       body.language,
       acceptLanguage,
     );
+    const requestHash = createHash('sha256')
+      .update(
+        JSON.stringify({
+          showId,
+          seatIds: [...seatIds].sort(),
+          contact: {
+            fullName: body.contact.fullName.trim(),
+            email: body.contact.email.trim().toLowerCase(),
+            phone: body.contact.phone.trim(),
+          },
+          language,
+        }),
+      )
+      .digest('hex');
     const reservationId = randomUUID();
     const reservationToken = `rt_${randomBytes(32).toString('hex')}`;
     const reservationTokenHash = createHash('sha256')
@@ -554,6 +590,88 @@ export class PublicCatalogService {
     const publicReference = this.createPublicReference();
 
     return this.prisma.$transaction(async (tx) => {
+      const scope = `hold:${this.cinemaId}`;
+      const existing = await tx.idempotencyKey.findUnique({
+        where: { scope_key: { scope, key: idempotencyKey } },
+      });
+      if (
+        existing &&
+        existing.expiresAt > new Date() &&
+        existing.requestHash !== requestHash
+      ) {
+        throw new CatalogHttpException(
+          HttpStatus.UNPROCESSABLE_ENTITY,
+          'IDEMPOTENCY_KEY_REUSED',
+          'The Idempotency-Key was already used with a different request body.',
+        );
+      }
+      if (
+        existing &&
+        existing.status === 'in_progress' &&
+        existing.expiresAt > new Date()
+      ) {
+        throw new CatalogHttpException(
+          HttpStatus.CONFLICT,
+          'IDEMPOTENCY_IN_PROGRESS',
+          'The original reservation request is still in progress.',
+        );
+      }
+      if (
+        existing &&
+        existing.status === 'completed' &&
+        existing.expiresAt > new Date() &&
+        existing.requestHash === requestHash &&
+        existing.response &&
+        existing.reservationTokenCiphertext
+      ) {
+        const replayed = existing.response as unknown as ReturnType<typeof success>;
+        const reservationToken = this.decryptReservationToken(
+          existing.reservationTokenCiphertext,
+        );
+        return {
+          replay: true,
+          body: success({
+            reservation: (
+              replayed as { data: { reservation: Record<string, unknown> } }
+            ).data.reservation,
+            reservationToken,
+          }),
+        };
+      }
+      if (existing) {
+        await tx.idempotencyKey.delete({
+          where: { id: existing.id },
+        });
+      }
+
+      let idempotencyRecordId: string;
+      try {
+        const created = await tx.idempotencyKey.create({
+          data: {
+            scope,
+            key: idempotencyKey,
+            requestHash,
+            status: 'in_progress',
+            expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000),
+          },
+          select: { id: true },
+        });
+        idempotencyRecordId = created.id;
+      } catch (error) {
+        if (
+          typeof error === 'object' &&
+          error !== null &&
+          'code' in error &&
+          error.code === 'P2002'
+        ) {
+          throw new CatalogHttpException(
+            HttpStatus.CONFLICT,
+            'IDEMPOTENCY_IN_PROGRESS',
+            'The original reservation request is still in progress.',
+          );
+        }
+        throw error;
+      }
       const shows = await tx.$queryRaw<BookableShowRow[]>(Prisma.sql`
         SELECT
           s.id,
@@ -704,27 +822,146 @@ export class PublicCatalogService {
         (total, price) => total.plus(price.unitPrice),
         new Prisma.Decimal(0),
       );
-      return success({
-        reservation: {
-          id: reservation.id,
-          publicReference: reservation.publicReference,
-          status: reservation.status,
-          source: 'online',
-          showId,
-          items: prices.map((price) => ({
-            seatId: price.seatId,
-            rowLabel: price.rowLabel,
-            seatNumber: price.seatNumber,
-            unitPrice: money(price.unitPrice),
-          })),
-          totalAmount: money(totalAmount),
-          currency: prices[0]!.currency.trim(),
-          holdExpiresAt: holdExpiresAt.toISOString(),
-          createdAt: reservation.createdAt.toISOString(),
+      const reservationView = {
+        id: reservation.id,
+        publicReference: reservation.publicReference,
+        status: reservation.status,
+        source: 'online',
+        showId,
+        items: prices.map((price) => ({
+          seatId: price.seatId,
+          rowLabel: price.rowLabel,
+          seatNumber: price.seatNumber,
+          unitPrice: money(price.unitPrice),
+        })),
+        totalAmount: money(totalAmount),
+        currency: prices[0]!.currency.trim(),
+        holdExpiresAt: holdExpiresAt.toISOString(),
+        createdAt: reservation.createdAt.toISOString(),
+      };
+      const responseBody = success({ reservation: reservationView });
+      await tx.idempotencyKey.update({
+        where: { id: idempotencyRecordId },
+        data: {
+          status: 'completed',
+          response: responseBody as unknown as Prisma.InputJsonValue,
+          reservationId: reservation.id,
+          reservationTokenCiphertext:
+            this.encryptReservationToken(reservationToken),
         },
-        reservationToken,
       });
+      return {
+        replay: false,
+        body: success({ reservation: reservationView, reservationToken }),
+      };
+    }, {
+      maxWait: 10_000,
+      timeout: 30_000,
     });
+  }
+
+  async getReservation(reservationId: string, reservationToken?: string) {
+    if (
+      !reservationToken ||
+      !/^rt_[a-f0-9]{64}$/.test(reservationToken)
+    ) {
+      notFound('Reservation');
+    }
+    const reservationTokenHash = createHash('sha256')
+      .update(reservationToken)
+      .digest('hex');
+    const reservation = await this.prisma.reservation.findFirst({
+      where: {
+        id: reservationId,
+        cinemaId: this.cinemaId,
+        reservationTokenHash,
+        reservationTokenExpiresAt: { gt: new Date() },
+      },
+      select: {
+        id: true,
+        publicReference: true,
+        status: true,
+        showId: true,
+        reservationTokenExpiresAt: true,
+        evidenceSubmittedAt: true,
+        decisionDeadlineAt: true,
+        items: {
+          select: {
+            unitPrice: true,
+            showSeat: {
+              select: {
+                seatCategoryId: true,
+              },
+            },
+          },
+        },
+      },
+    });
+    if (!reservation) notFound('Reservation');
+
+    const categoryIds = [
+      ...new Set(reservation.items.map((item) => item.showSeat.seatCategoryId)),
+    ];
+    const showPrices = await this.prisma.showPrice.findMany({
+      where: {
+        showId: reservation.showId,
+        isActive: true,
+        seatCategoryId: { in: categoryIds },
+      },
+      select: { currency: true },
+      take: 1,
+    });
+    const totalAmount = reservation.items.reduce(
+      (total, item) => total.plus(item.unitPrice),
+      new Prisma.Decimal(0),
+    );
+    const times = await this.prisma.$queryRaw<DatabaseTimeRow[]>(Prisma.sql`
+      SELECT now() AS "holdExpiresAt"
+    `);
+    return success({
+      id: reservation.id,
+      publicReference: reservation.publicReference,
+      status: reservation.status,
+      showId: reservation.showId,
+      seatCount: reservation.items.length,
+      totalAmount: money(totalAmount),
+      currency: showPrices[0]?.currency.trim() ?? 'ETB',
+      holdExpiresAt: reservation.reservationTokenExpiresAt.toISOString(),
+      evidenceSubmittedAt: reservation.evidenceSubmittedAt?.toISOString() ?? null,
+      decisionDeadlineAt: reservation.decisionDeadlineAt?.toISOString() ?? null,
+      serverTime: times[0]!.holdExpiresAt.toISOString(),
+    });
+  }
+
+  private encryptReservationToken(reservationToken: string): string {
+    const iv = randomBytes(12);
+    const cipher = createCipheriv('aes-256-gcm', this.idempotencyTokenKey, iv);
+    const ciphertext = Buffer.concat([
+      cipher.update(reservationToken, 'utf8'),
+      cipher.final(),
+    ]);
+    return [
+      iv.toString('base64'),
+      ciphertext.toString('base64'),
+      cipher.getAuthTag().toString('base64'),
+    ].join('.');
+  }
+
+  private decryptReservationToken(ciphertext: string): string {
+    const [ivText, encryptedText, tagText, ...extra] = ciphertext.split('.');
+    if (!ivText || !encryptedText || !tagText || extra.length) {
+      throw new Error('Invalid encrypted reservation token.');
+    }
+    const decipher = createDecipheriv(
+      'aes-256-gcm',
+      this.idempotencyTokenKey,
+      Buffer.from(ivText, 'base64'),
+    );
+    decipher.setAuthTag(Buffer.from(tagText, 'base64'));
+    return Buffer.concat([
+      decipher.update(Buffer.from(encryptedText, 'base64')),
+      decipher.final(),
+    ]).toString('utf8');
   }
 
   private createPublicReference(): string {

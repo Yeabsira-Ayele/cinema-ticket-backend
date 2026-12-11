@@ -5,6 +5,7 @@ import { PrismaModule } from '../prisma/prisma.module.js';
 import { PublicCatalogController } from './public-catalog.controller.js';
 import { PublicCatalogService } from './public-catalog.service.js';
 import { FilesModule } from '../files/files.module.js';
+import { ReservationHoldCleanupService } from './reservation-hold-cleanup.service.js';
 
 @Module({
   imports: [
@@ -21,7 +22,7 @@ import { FilesModule } from '../files/files.module.js';
     }),
   ],
   controllers: [PublicCatalogController],
-  providers: [PublicCatalogService],
+  providers: [PublicCatalogService, ReservationHoldCleanupService],
 })
 export class PublicCatalogModule {}
 

@@ -237,6 +237,21 @@ describe('Back-office catalog (e2e)', () => {
             select: { id: true },
           })
         ).map(({ id }) => id);
+        await tx.reservationItem.deleteMany({
+          where: { showSeat: { showId: { in: showIds } } },
+        });
+        await tx.idempotencyKey.deleteMany({
+          where: { scope: `hold:${cinemaId}` },
+        });
+        await tx.showSeat.updateMany({
+          where: { showId: { in: showIds } },
+          data: {
+            state: 'available',
+            reservationId: null,
+            holdExpiresAt: null,
+          },
+        });
+        await tx.reservation.deleteMany({ where: { cinemaId } });
         await tx.showSeat.deleteMany({ where: { showId: { in: showIds } } });
         await tx.showPrice.deleteMany({ where: { showId: { in: showIds } } });
         await tx.show.deleteMany({ where: { cinemaId } });
@@ -281,6 +296,9 @@ describe('Back-office catalog (e2e)', () => {
         await tx.cinema.deleteMany({
           where: { id: foreignCinemaId },
         });
+      }, {
+        maxWait: 10_000,
+        timeout: 30_000,
       });
     }
     await app?.close();

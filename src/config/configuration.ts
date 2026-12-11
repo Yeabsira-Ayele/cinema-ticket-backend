@@ -13,6 +13,7 @@ export const configurationValidationSchema = Joi.object({
     .default('00000000-0000-4000-8000-000000000001'),
   PUBLIC_RATE_LIMIT: Joi.number().integer().positive().default(120),
   JWT_ACCESS_SECRET: Joi.string().min(32).required(),
+  IDEMPOTENCY_TOKEN_KEY: Joi.string().min(32).optional(),
   JWT_ACCESS_TTL: Joi.string()
     .pattern(/^[1-9]\d*[smhd]$/)
     .default('15m'),

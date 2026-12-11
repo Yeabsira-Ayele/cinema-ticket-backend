@@ -11,8 +11,10 @@ import {
   StreamableFile,
   UseFilters,
   UseGuards,
+  Res,
 } from '@nestjs/common';
-import { ThrottlerGuard } from '@nestjs/throttler';
+import { Throttle, ThrottlerGuard } from '@nestjs/throttler';
+import type { Response } from 'express';
 import { Public } from '../common/decorators/public.decorator.js';
 import { CatalogExceptionFilter } from '../common/filters/catalog-exception.filter.js';
 import {
@@ -82,12 +84,33 @@ export class PublicCatalogController {
   }
 
   @Post('shows/:showId/reservations')
-  createReservation(
+  @Throttle({ default: { limit: 30, ttl: 60_000 } })
+  async createReservation(
     @Param('showId', new ParseUUIDPipe()) showId: string,
     @Body() body: CreateReservationDto,
     @Headers('accept-language') acceptLanguage?: string,
+    @Headers('idempotency-key') idempotencyKey?: string,
+    @Res({ passthrough: true }) response?: Response,
   ) {
-    return this.catalog.createReservation(showId, body, acceptLanguage);
+    const outcome = await this.catalog.createReservation(
+      showId,
+      body,
+      acceptLanguage,
+      idempotencyKey,
+    );
+    if (outcome.replay) {
+      response?.setHeader('Idempotent-Replay', 'true');
+    }
+    return outcome.body;
+  }
+
+  @Get('reservations/:reservationId')
+  @Header('Cache-Control', 'no-store')
+  getReservation(
+    @Param('reservationId', new ParseUUIDPipe()) reservationId: string,
+    @Headers('x-reservation-token') reservationToken?: string,
+  ) {
+    return this.catalog.getReservation(reservationId, reservationToken);
   }
 }
 

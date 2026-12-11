@@ -918,6 +918,7 @@ model Reservation {
   createdByUser   AdminUser?        @relation("ReservationCreatedByUser", fields: [createdByUserId], references: [id], onDelete: Restrict)
   showSeats       ShowSeat[]
   items           ReservationItem[]
+  idempotencyKeys IdempotencyKey[]
 
   @@index([showId, status])
   @@index([cinemaId, createdAt])
@@ -937,4 +938,24 @@ model ReservationItem {
   @@unique([reservationId, showSeatId])
   @@index([showSeatId])
   @@map("reservation_items")
+}
+
+model IdempotencyKey {
+  id                       String    @id @default(uuid()) @db.Uuid
+  scope                    String
+  key                      String    @db.VarChar(64)
+  requestHash              String    @map("request_hash") @db.Char(64)
+  status                   String    @default("in_progress")
+  response                 Json?
+  reservationId            String?   @map("reservation_id") @db.Uuid
+  reservationTokenCiphertext String? @map("reservation_token_ciphertext") @db.Text
+  expiresAt                DateTime  @map("expires_at") @db.Timestamptz(6)
+  createdAt                DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt                DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  reservation Reservation? @relation(fields: [reservationId], references: [id], onDelete: SetNull)
+
+  @@unique([scope, key])
+  @@index([expiresAt])
+  @@map("idempotency_keys")
 }
