@@ -1,11 +1,17 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
 import {
   EventStatus,
   EventVisibility,
   FinancialModel,
   Prisma,
 } from '@prisma/client';
+import { randomUUID } from 'node:crypto';
 import { PrismaService } from '../prisma/prisma.service.js';
+import { FileStorageService } from '../files/file-storage.service.js';
+import {
+  type UploadedPosterFile,
+  validatePosterUpload,
+} from '../files/poster-upload.js';
 import {
   conflict,
   notFound,
@@ -45,7 +51,12 @@ type EventDetail = Prisma.EventGetPayload<{ include: typeof eventInclude }>;
 
 @Injectable()
 export class ContentService {
-  constructor(private readonly prisma: PrismaService) {}
+  private readonly logger = new Logger(ContentService.name);
+
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly fileStorage: FileStorageService,
+  ) {}
 
   async listEventTypes(cinemaId: string, query: EventTypeListQueryDto) {
     const sort = parseSort(query.sort, ['name', 'createdAt'], [
@@ -374,6 +385,92 @@ export class ContentService {
     return this.getEvent(cinemaId, id);
   }
 
+  async uploadPoster(
+    cinemaId: string,
+    adminId: string,
+    eventId: string,
+    file?: UploadedPosterFile,
+  ) {
+    const poster = validatePosterUpload(file);
+    const event = await this.prisma.event.findFirst({
+      where: { id: eventId, cinemaId },
+      select: { id: true },
+    });
+    if (!event) notFound('Event');
+
+    const storageKey = `posters/${cinemaId}/${randomUUID()}`;
+    await this.fileStorage.put(storageKey, poster.bytes, poster.mimeType);
+    try {
+      const fileObject = await this.prisma.$transaction(async (tx) => {
+        const createdFile = await tx.fileObject.create({
+          data: {
+            cinemaId,
+            category: 'poster',
+            storageKey,
+            originalName: poster.originalName,
+            mimeType: poster.mimeType,
+            sizeBytes: BigInt(poster.bytes.length),
+            checksumSha256: poster.checksumSha256,
+            scanStatus: 'skipped',
+            uploadedByUserId: adminId,
+          },
+          select: { id: true },
+        });
+        await tx.event.update({
+          where: { id: eventId },
+          data: { posterFileId: createdFile.id },
+        });
+        return createdFile;
+      });
+
+      return {
+        id: fileObject.id,
+        mimeType: poster.mimeType,
+        sizeBytes: poster.bytes.length,
+        checksumSha256: poster.checksumSha256,
+        posterUrl: `/api/v1/admin/events/${eventId}/poster`,
+      };
+    } catch (error) {
+      try {
+        await this.fileStorage.delete(storageKey);
+      } catch (cleanupError) {
+        this.logger.error(
+          'Could not remove an orphaned poster object after a database failure.',
+          cleanupError instanceof Error ? cleanupError.stack : undefined,
+        );
+      }
+      throw error;
+    }
+  }
+
+  async getAdminPoster(cinemaId: string, eventId: string) {
+    const event = await this.prisma.event.findFirst({
+      where: { id: eventId, cinemaId },
+      select: {
+        posterFile: {
+          select: {
+            category: true,
+            storageKey: true,
+            mimeType: true,
+            scanStatus: true,
+          },
+        },
+      },
+    });
+    const file = event?.posterFile;
+    if (
+      !file ||
+      file.category !== 'poster' ||
+      !['clean', 'skipped'].includes(file.scanStatus)
+    ) {
+      notFound('Event poster');
+    }
+    return {
+      bytes: await this.fileStorage.get(file.storageKey),
+      mimeType: file.mimeType,
+    };
+  }
+
   private async replacePricesInTransaction(
     tx: Prisma.TransactionClient,
     eventId: string,
@@ -448,9 +545,16 @@ export class ContentService {
   }
 
   private serializeEvent(event: EventDetail) {
-    const { cinemaId: _cinemaId, ...data } = event;
+    const {
+      cinemaId: _cinemaId,
+      posterFileId,
+      ...data
+    } = event;
     return {
       ...data,
+      posterUrl: posterFileId
+        ? `/api/v1/admin/events/${data.id}/poster`
+        : null,
       prices: data.prices.map((price) => ({
         ...price,
         price: money(price.price),

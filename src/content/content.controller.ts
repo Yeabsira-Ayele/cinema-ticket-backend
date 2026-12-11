@@ -2,6 +2,7 @@ import {
   Body,
   Controller,
   Get,
+  Header,
   HttpCode,
   Param,
   ParseUUIDPipe,
@@ -9,8 +10,12 @@ import {
   Post,
   Put,
   Query,
+  StreamableFile,
+  UploadedFile,
+  UseInterceptors,
   UseFilters,
 } from '@nestjs/common';
+import { FileInterceptor } from '@nestjs/platform-express';
 import { Audit } from '../audit/audit.decorator.js';
 import { CatalogExceptionFilter } from '../common/filters/catalog-exception.filter.js';
 import { CurrentAdmin } from '../common/decorators/current-admin.decorator.js';
@@ -20,6 +25,10 @@ import { paginated, success } from '../common/catalog/catalog-response.js';
 import { EmptyBodyDto } from '../common/dto/empty-body.dto.js';
 import type { AuthenticatedAdmin } from '../common/decorators/current-admin.decorator.js';
 import { ContentService } from './content.service.js';
+import {
+  POSTER_MAX_BYTES,
+  type UploadedPosterFile,
+} from '../files/poster-upload.js';
 import {
   CreateEventDto,
   EventListQueryDto,
@@ -99,6 +108,38 @@ export class ContentController {
     @Param('id', ParseUUIDPipe) id: string,
   ) {
     return success(await this.contentService.getEvent(admin.cinemaId, id));
+  }
+
+  @Get('events/:id/poster')
+  @Header('Cache-Control', 'private, no-store')
+  @Header('X-Content-Type-Options', 'nosniff')
+  async getPoster(
+    @CurrentAdmin() admin: AuthenticatedAdmin,
+    @Param('id', ParseUUIDPipe) id: string,
+  ) {
+    const poster = await this.contentService.getAdminPoster(
+      admin.cinemaId,
+      id,
+    );
+    return new StreamableFile(poster.bytes, {
+      type: poster.mimeType,
+      disposition: 'inline',
+    });
+  }
+
+  @Put('events/:id/poster')
+  @UseInterceptors(
+    FileInterceptor('file', { limits: { fileSize: POSTER_MAX_BYTES } }),
+  )
+  @Audit('UPDATE', 'event_poster')
+  async uploadPoster(
+    @CurrentAdmin() admin: AuthenticatedAdmin,
+    @Param('id', ParseUUIDPipe) id: string,
+    @UploadedFile() file?: UploadedPosterFile,
+  ) {
+    return success(
+      await this.contentService.uploadPoster(admin.cinemaId, admin.id, id, file),
+    );
   }
 
   @Patch('events/:id')

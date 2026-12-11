@@ -7,6 +7,7 @@ import request from 'supertest';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { AppModule } from '../../src/app.module.js';
 import { PrismaService as AppPrismaService } from '../../src/prisma/prisma.service.js';
+import { FileStorageService } from '../../src/files/file-storage.service.js';
 
 describe('Back-office catalog (e2e)', () => {
   let app: INestApplication;
@@ -28,6 +29,8 @@ describe('Back-office catalog (e2e)', () => {
   let fixtureEventId: string;
 
   const suffix = randomUUID();
+  const posterObjects = new Map<string, Buffer>();
+  const posterFileIds: string[] = [];
 
   async function createUser(
     targetCinemaId: string,
@@ -128,7 +131,22 @@ describe('Back-office catalog (e2e)', () => {
   beforeAll(async () => {
     const moduleFixture: TestingModule = await Test.createTestingModule({
       imports: [AppModule],
-    }).compile();
+    })
+      .overrideProvider(FileStorageService)
+      .useValue({
+        put: async (key: string, bytes: Buffer) => {
+          posterObjects.set(key, Buffer.from(bytes));
+        },
+        get: async (key: string) => {
+          const bytes = posterObjects.get(key);
+          if (!bytes) throw new Error('Poster test object was not found.');
+          return bytes;
+        },
+        delete: async (key: string) => {
+          posterObjects.delete(key);
+        },
+      })
+      .compile();
     app = moduleFixture.createNestApplication();
     app.setGlobalPrefix('api/v1');
     app.use(cookieParser());
@@ -212,6 +230,9 @@ describe('Back-office catalog (e2e)', () => {
           where: { eventId: { in: eventIds } },
         });
         await tx.event.deleteMany({ where: { cinemaId } });
+        await tx.fileObject.deleteMany({
+          where: { id: { in: posterFileIds } },
+        });
         await tx.auditoriumClosure.deleteMany({
           where: {
             auditorium: { cinemaId: { in: [cinemaId, foreignCinemaId] } },
@@ -290,6 +311,47 @@ describe('Back-office catalog (e2e)', () => {
     await expect(prisma.showSeat.count({ where: { showId } })).resolves.toBe(2);
   });
 
+  it('requires a price for every seat category in the show snapshot', async () => {
+    const auditorium = await createAuditorium('category-price-auditorium');
+    const event = await createEvent('category-price-event');
+    await request(app.getHttpServer())
+      .put(`/api/v1/admin/auditoriums/${auditorium.id}/seats`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        seats: [
+          {
+            rowLabel: 'A',
+            seatNumber: 1,
+            seatCategoryId: standardCategoryId,
+            layoutX: 0,
+            layoutY: 0,
+          },
+          {
+            rowLabel: 'A',
+            seatNumber: 2,
+            seatCategoryId: vipCategoryId,
+            layoutX: 10,
+            layoutY: 0,
+          },
+        ],
+      })
+      .expect(200);
+
+    const response = await createShow(
+      event.id,
+      auditorium.id,
+      new Date(Date.now() + 6 * 24 * 60 * 60 * 1000),
+      new Date(Date.now() + 6 * 24 * 60 * 60 * 1000 + 60 * 60 * 1000),
+    );
+    expect(response.status).toBe(400);
+    expect(response.body.error.details).toContainEqual(
+      expect.objectContaining({
+        field: 'prices',
+        issue: 'missing_seat_category_prices',
+      }),
+    );
+  });
+
   it('rejects overlapping shows, including cleanup-buffer-only overlap', async () => {
     const auditorium = await createAuditorium('overlap-auditorium');
     const event = await createEvent('overlap-event');
@@ -364,15 +426,22 @@ describe('Back-office catalog (e2e)', () => {
     });
 
     const firstShowId = first.body.data.id as string;
-    const firstSeatId = (
+    const firstSeat = (
       await prisma.showSeat.findFirstOrThrow({
         where: { showId: firstShowId },
-        select: { seatId: true },
+        select: {
+          seatId: true,
+          rowLabel: true,
+          seatNumber: true,
+          seatCategoryId: true,
+          layoutX: true,
+          layoutY: true,
+        },
       })
-    ).seatId;
+    );
     await expect(
       prisma.showSeat.create({
-        data: { showId: firstShowId, seatId: firstSeatId },
+        data: { showId: firstShowId, ...firstSeat },
       }),
     ).rejects.toThrow();
     expect(second.body.data.id).not.toBe(firstShowId);
@@ -386,6 +455,52 @@ describe('Back-office catalog (e2e)', () => {
       .send({})
       .expect(422);
     expect(response.body.error.code).toBe('BUSINESS_RULE_VIOLATION');
+  });
+
+  it('validates poster content and streams it only to admins or public events', async () => {
+    const event = await createEvent('poster-event');
+    const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0x00]);
+    await request(app.getHttpServer())
+      .put(`/api/v1/admin/events/${event.id}/poster`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .attach('file', jpeg, {
+        filename: 'poster.png',
+        contentType: 'image/png',
+      })
+      .expect(415);
+
+    const upload = await request(app.getHttpServer())
+      .put(`/api/v1/admin/events/${event.id}/poster`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .attach('file', jpeg, {
+        filename: 'poster.jpg',
+        contentType: 'image/jpeg',
+      })
+      .expect(200);
+    posterFileIds.push(upload.body.data.id as string);
+    expect(upload.body.data.sizeBytes).toBe(jpeg.length);
+
+    const adminPoster = await request(app.getHttpServer())
+      .get(`/api/v1/admin/events/${event.id}/poster`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(200);
+    expect(adminPoster.headers['content-type']).toMatch(/image\/jpeg/);
+
+    await request(app.getHttpServer())
+      .get(`/api/v1/public/events/${event.id}/poster`)
+      .expect(404);
+    await request(app.getHttpServer())
+      .post(`/api/v1/admin/events/${event.id}/publish`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({})
+      .expect(200);
+    const publicPoster = await request(app.getHttpServer())
+      .get(`/api/v1/public/events/${event.id}/poster`)
+      .expect(200);
+    expect(publicPoster.headers['cache-control']).toBe(
+      'public, max-age=5, must-revalidate',
+    );
+    expect(publicPoster.headers['content-type']).toMatch(/image\/jpeg/);
   });
 
   it('rejects show patches containing time or auditorium changes', async () => {
@@ -442,6 +557,12 @@ describe('Back-office catalog (e2e)', () => {
   it('allows OWNER and rejects unauthenticated setup requests', async () => {
     await request(app.getHttpServer())
       .get('/api/v1/admin/event-types')
+      .expect(401);
+    await request(app.getHttpServer())
+      .get('/api/v1/admin/closure-conflicts')
+      .expect(401);
+    await request(app.getHttpServer())
+      .get('/api/v1/admin/events/00000000-0000-4000-8000-000000000001/poster')
       .expect(401);
     await request(app.getHttpServer())
       .post('/api/v1/admin/auditoriums/00000000-0000-4000-8000-000000000001/closures')
@@ -586,6 +707,48 @@ describe('Back-office catalog (e2e)', () => {
       .expect(422);
   });
 
+  it('reports closure conflicts and rejects shows during a closure', async () => {
+    const auditorium = await createAuditorium('closure-conflict-auditorium');
+    const event = await createEvent('closure-conflict-event');
+    const startsAt = new Date(Date.now() + 12 * 24 * 60 * 60 * 1000);
+    const endsAt = new Date(startsAt.getTime() + 60 * 60 * 1000);
+    const show = await createShow(event.id, auditorium.id, startsAt, endsAt);
+    expect(show.status).toBe(201);
+    const showId = show.body.data.id as string;
+    const closure = await request(app.getHttpServer())
+      .post(`/api/v1/admin/auditoriums/${auditorium.id}/closures`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        reason: 'Maintenance during scheduled show',
+        startsAt: startsAt.toISOString(),
+        endsAt: new Date(endsAt.getTime() + 3 * 60 * 60 * 1000).toISOString(),
+      })
+      .expect(201);
+
+    const conflicts = await request(app.getHttpServer())
+      .get('/api/v1/admin/closure-conflicts')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .expect(200);
+    expect(conflicts.body.data).toContainEqual(
+      expect.objectContaining({
+        showId,
+        closureId: closure.body.data.id,
+        auditoriumId: auditorium.id,
+        confirmedReservationCount: 0,
+      }),
+    );
+
+    const blockedStart = new Date(endsAt.getTime() + 60 * 60 * 1000);
+    const blocked = await createShow(
+      event.id,
+      auditorium.id,
+      blockedStart,
+      new Date(blockedStart.getTime() + 60 * 60 * 1000),
+    );
+    expect(blocked.status).toBe(422);
+    expect(blocked.body.error.code).toBe('BUSINESS_RULE_VIOLATION');
+  });
+
   it('rejects invalid closure times and prevents cross-cinema closure reads', async () => {
     const auditorium = await createAuditorium('invalid-closure');
     const instant = new Date().toISOString();
@@ -648,11 +811,14 @@ describe('Back-office catalog (e2e)', () => {
       { method: 'get', path: `/api/v1/admin/auditoriums/${id}/seats` },
       { method: 'put', path: `/api/v1/admin/auditoriums/${id}/seats` },
       { method: 'get', path: `/api/v1/admin/auditoriums/${id}/closures` },
+      { method: 'get', path: '/api/v1/admin/closure-conflicts' },
       { method: 'post', path: `/api/v1/admin/auditoriums/${id}/closures` },
       { method: 'patch', path: `/api/v1/admin/auditorium-closures/${id}` },
       { method: 'get', path: '/api/v1/admin/events' },
       { method: 'post', path: '/api/v1/admin/events' },
       { method: 'get', path: `/api/v1/admin/events/${id}` },
+      { method: 'get', path: `/api/v1/admin/events/${id}/poster` },
+      { method: 'put', path: `/api/v1/admin/events/${id}/poster` },
       { method: 'patch', path: `/api/v1/admin/events/${id}` },
       { method: 'put', path: `/api/v1/admin/events/${id}/prices` },
       { method: 'post', path: `/api/v1/admin/events/${id}/publish` },
