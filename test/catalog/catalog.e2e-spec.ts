@@ -1,7 +1,7 @@
 ﻿import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { JwtService } from '@nestjs/jwt';
-import { AdminRole } from '@prisma/client';
+import { AdminRole, EventStatus, EventVisibility } from '@prisma/client';
 import cookieParser from 'cookie-parser';
 import request from 'supertest';
 import { randomBytes, randomUUID } from 'node:crypto';
@@ -28,6 +28,7 @@ describe('Back-office catalog (e2e)', () => {
   let foreignCategoryId: string;
   let fixtureEventId: string;
 
+  const catalogCinemaId = '00000000-0000-4000-8000-000000000001';
   const suffix = randomUUID();
   const posterObjects = new Map<string, Buffer>();
   const posterFileIds: string[] = [];
@@ -129,6 +130,8 @@ describe('Back-office catalog (e2e)', () => {
   }
 
   beforeAll(async () => {
+    process.env.DEFAULT_CINEMA_ID = catalogCinemaId;
+    cinemaId = catalogCinemaId;
     const moduleFixture: TestingModule = await Test.createTestingModule({
       imports: [AppModule],
     })
@@ -160,10 +163,15 @@ describe('Back-office catalog (e2e)', () => {
     await app.init();
     prisma = app.get(AppPrismaService);
 
-    const cinema = await prisma.cinema.create({
-      data: { name: `Catalog test ${suffix}`, timezone: 'Africa/Addis_Ababa' },
+    await prisma.cinema.upsert({
+      where: { id: catalogCinemaId },
+      create: {
+        id: catalogCinemaId,
+        name: `Catalog test ${suffix}`,
+        timezone: 'Africa/Addis_Ababa',
+      },
+      update: {},
     });
-    cinemaId = cinema.id;
     const foreignCinema = await prisma.cinema.create({
       data: { name: `Foreign test ${suffix}`, timezone: 'Africa/Addis_Ababa' },
     });
@@ -186,17 +194,29 @@ describe('Back-office catalog (e2e)', () => {
     foreignAdminId = foreignAdmin.user.id;
     foreignToken = foreignAdmin.token;
 
-    const eventType = await prisma.eventType.create({
-      data: { cinemaId, name: 'Movies' },
-    });
+    const eventType =
+      (await prisma.eventType.findFirst({
+        where: { cinemaId, name: 'Movies' },
+      })) ??
+      (await prisma.eventType.create({
+        data: { cinemaId, name: 'Movies' },
+      }));
     eventTypeId = eventType.id;
-    const standard = await prisma.seatCategory.create({
-      data: { cinemaId, code: 'standard', name: 'Standard' },
-    });
+    const standard =
+      (await prisma.seatCategory.findFirst({
+        where: { cinemaId, code: 'standard' },
+      })) ??
+      (await prisma.seatCategory.create({
+        data: { cinemaId, code: 'standard', name: 'Standard' },
+      }));
     standardCategoryId = standard.id;
-    const vip = await prisma.seatCategory.create({
-      data: { cinemaId, code: 'vip', name: 'VIP' },
-    });
+    const vip =
+      (await prisma.seatCategory.findFirst({
+        where: { cinemaId, code: 'vip' },
+      })) ??
+      (await prisma.seatCategory.create({
+        data: { cinemaId, code: 'vip', name: 'VIP' },
+      }));
     vipCategoryId = vip.id;
     const foreignCategory = await prisma.seatCategory.create({
       data: { cinemaId: foreignCinemaId, code: 'standard', name: 'Standard' },
@@ -244,8 +264,6 @@ describe('Back-office catalog (e2e)', () => {
         await tx.auditorium.deleteMany({
           where: { cinemaId: { in: [cinemaId, foreignCinemaId] } },
         });
-        await tx.eventType.deleteMany({ where: { cinemaId } });
-        await tx.seatCategory.deleteMany({ where: { cinemaId } });
         await tx.seatCategory.deleteMany({ where: { cinemaId: foreignCinemaId } });
         await tx.adminAuditLog.deleteMany({
           where: { cinemaId: { in: [cinemaId, foreignCinemaId] } },
@@ -261,7 +279,7 @@ describe('Back-office catalog (e2e)', () => {
           },
         });
         await tx.cinema.deleteMany({
-          where: { id: { in: [cinemaId, foreignCinemaId] } },
+          where: { id: foreignCinemaId },
         });
       });
     }
@@ -457,7 +475,49 @@ describe('Back-office catalog (e2e)', () => {
     expect(response.body.error.code).toBe('BUSINESS_RULE_VIOLATION');
   });
 
-  it('validates poster content and streams it only to admins or public events', async () => {
+  it('keeps published invitation-only events and their shows out of the public catalog', async () => {
+    const auditorium = await createAuditorium('invitation-only-auditorium');
+    const event = await createEvent('invitation-only-event');
+    const startsAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
+    const endsAt = new Date(startsAt.getTime() + 90 * 60 * 1000);
+    const show = await createShow(
+      event.id,
+      auditorium.id,
+      startsAt,
+      endsAt,
+    );
+    expect(show.status).toBe(201);
+    const showId = show.body.data.id as string;
+
+    await prisma.event.update({
+      where: { id: event.id },
+      data: {
+        status: EventStatus.published,
+        visibility: EventVisibility.invitation_only,
+      },
+    });
+
+    const listed = await request(app.getHttpServer())
+      .get('/api/v1/public/events')
+      .expect(200);
+    expect(
+      listed.body.data.map((item: { id: string }) => item.id),
+    ).not.toContain(event.id);
+    await request(app.getHttpServer())
+      .get(`/api/v1/public/events/${event.id}`)
+      .expect(404);
+    await request(app.getHttpServer())
+      .get(`/api/v1/public/events/${event.id}/shows`)
+      .expect(404);
+    await request(app.getHttpServer())
+      .get(`/api/v1/public/shows/${showId}`)
+      .expect(404);
+    await request(app.getHttpServer())
+      .get(`/api/v1/public/shows/${showId}/seats`)
+      .expect(404);
+  });
+
+  it('publishes public events and hides their details and poster after unpublishing', async () => {
     const event = await createEvent('poster-event');
     const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0x00]);
     await request(app.getHttpServer())
@@ -490,10 +550,22 @@ describe('Back-office catalog (e2e)', () => {
       .get(`/api/v1/public/events/${event.id}/poster`)
       .expect(404);
     await request(app.getHttpServer())
+      .get(`/api/v1/public/events/${event.id}`)
+      .expect(404);
+
+    const published = await request(app.getHttpServer())
       .post(`/api/v1/admin/events/${event.id}/publish`)
       .set('Authorization', `Bearer ${adminToken}`)
       .send({})
       .expect(200);
+    expect(published.body.data.status).toBe(EventStatus.published);
+    expect(published.body.data.visibility).toBe(EventVisibility.public);
+
+    const publicEvent = await request(app.getHttpServer())
+      .get(`/api/v1/public/events/${event.id}`)
+      .expect(200);
+    expect(publicEvent.body.data.id).toBe(event.id);
+
     const publicPoster = await request(app.getHttpServer())
       .get(`/api/v1/public/events/${event.id}/poster`)
       .expect(200);
@@ -501,6 +573,18 @@ describe('Back-office catalog (e2e)', () => {
       'public, max-age=5, must-revalidate',
     );
     expect(publicPoster.headers['content-type']).toMatch(/image\/jpeg/);
+
+    await request(app.getHttpServer())
+      .post(`/api/v1/admin/events/${event.id}/unpublish`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({})
+      .expect(200);
+    await request(app.getHttpServer())
+      .get(`/api/v1/public/events/${event.id}`)
+      .expect(404);
+    await request(app.getHttpServer())
+      .get(`/api/v1/public/events/${event.id}/poster`)
+      .expect(404);
   });
 
   it('rejects show patches containing time or auditorium changes', async () => {
